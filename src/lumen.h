@@ -70,7 +70,7 @@ enum {
     TMR_WAKE_REPLAY  = 13,  // g_msg 700ms：唤醒/屏保退出后延迟重放亮度
 };
 
-#define APP_VERSION L"1.5.0"
+#define APP_VERSION L"1.5.1"
 
 #define HK_UP     9001
 #define HK_DOWN   9002
