@@ -290,8 +290,8 @@ static const float PILL_W  = 196.f;
 static const float PILL_H  = 38.f;
 static const float HINT_Y  = 460.f;
 static const float BTN_CY  = 524.f;
-static const float BTN_R   = 21.5f;   // 四按钮整行左右缘 = 200±98，与胶囊缘对齐（沿用当前比例）
-static const float BTN_DX  = 51.f;
+static const float BTN_R   = 24.f;    // 四按钮整行左右缘 = 200±(1.5*52+24) = 200±102，比胶囊微宽保持居中
+static const float BTN_DX  = 52.f;
 // 主旋钮几何（静态层与动态层共用；数值与 v1.5.0 完全一致，命中测试不受影响）
 // 新拟物旋钮几何：刻度环半径刻意落在 TrackHit 的 146±20 命中带内，
 // 拖拽映射与 v1.5.0 完全一致（TrackHit / DragTo 未改动）。

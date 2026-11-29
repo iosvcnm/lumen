@@ -754,7 +754,7 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
         if (act && g_dark) {
             // 深色下叠一层径向琥珀光晕，与旋钮点亮刻度呼应
             GraphicsPath gp;
-            gp.AddEllipse(cx - 12.f, BTN_CY - 12.f, 24.f, 24.f);
+            gp.AddEllipse(cx - 13.f, BTN_CY - 13.f, 26.f, 26.f);
             PathGradientBrush pg(&gp);
             pg.SetCenterColor(Color(78, g_neu.dotOn.GetR(), g_neu.dotOn.GetG(), g_neu.dotOn.GetB()));
             Color gt(0, g_neu.dotOn.GetR(), g_neu.dotOn.GetG(), g_neu.dotOn.GetB());
@@ -766,12 +766,12 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
         if (i == 0) {
             // 浅色=纯太阳，深色=月亮（与参考图一致，取消日月重叠图标）
             // 图标尺寸按当前按钮比例（BTN_R 21.5）适配
-            if (g_dark) DrawMoon(g, cx, BTN_CY, 9.f, ic);
-            else        DrawCleanSun(g, cx, BTN_CY, 9.f, ic);
+            if (g_dark) DrawMoon(g, cx, BTN_CY, 10.f, ic);
+            else        DrawCleanSun(g, cx, BTN_CY, 10.f, ic);
         }
-        else if (i == 1) DrawAuto(g, cx, BTN_CY, 8.5f, ic);
-        else if (i == 2) DrawGear(g, cx, BTN_CY, 9.f, ic);
-        else DrawPower(g, cx, BTN_CY, 9.f, ic);
+        else if (i == 1) DrawAuto(g, cx, BTN_CY, 9.5f, ic);
+        else if (i == 2) DrawGear(g, cx, BTN_CY, 10.f, ic);
+        else DrawPower(g, cx, BTN_CY, 10.f, ic);
     }
 
     if (g_fail) {
