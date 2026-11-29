@@ -37,6 +37,8 @@ Pal DarkPal(){
     p.raisedSh  = Color(120, 0, 0, 0);
     p.disc      = Color(255, 31, 41, 56);
     p.discSh    = Color(255, 9, 13, 21);
+    p.panelBg    = Color(255, 38, 48, 63);      // Phase 4 统一深色平面化，先镜像现底色
+    p.panelBorder= Color(30, 255, 255, 255);
     return p;
 }
 
@@ -76,6 +78,8 @@ Pal LightPal(){
     p.raisedSh  = Color(85, 122, 138, 164);
     p.disc      = Color(255, 238, 243, 249);
     p.discSh    = Color(255, 200, 211, 226);
+    p.panelBg    = Color(255, 0xF9, 0xFB, 0xFE);   // 陶瓷白：高洁净度冷白平底
+    p.panelBorder= Color(255, 0xE2, 0xE8, 0xF0);   // 1px 极浅冷灰细边
     return p;
 }
 

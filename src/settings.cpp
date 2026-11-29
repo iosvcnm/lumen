@@ -164,7 +164,7 @@ int ScrollFromDragY(int y, int contentEnd){
     return ny;
 }
 
-void DrawScrollbar(Graphics& g, int W, int H, int contentEnd){
+void DrawScrollbar(Graphics& g, int W, int /*H*/, int contentEnd){
     float trackY0, viewH, thumbH; int maxS;
     ScrollbarGeom(contentEnd, trackY0, viewH, thumbH, maxS);
     if (maxS <= 0) return;
@@ -246,16 +246,24 @@ void DrawGithubCard(Graphics& g){
 }
 
 void DrawSubPageCard(Graphics& g, int W, int H){
-    LinearGradientBrush bg(PointF(0, 0), PointF(0, (float)H), g_pal.bg1, g_pal.bg2);
     GraphicsPath card;
     RoundRect(card, RectF(0, 0, (float)W, (float)H), 40.f);
-    g.FillPath(&bg, &card);
-    Pen border(g_pal.pillEdge, 1.f);
-    g.DrawPath(&border, &card);
-    CardInsetShadow(g, W, H);
+    if (g_dark) {
+        // 深色：Phase 4 统一平面化，暂保留原渐变底
+        LinearGradientBrush bg(PointF(0, 0), PointF(0, (float)H), g_pal.bg1, g_pal.bg2);
+        g.FillPath(&bg, &card);
+        Pen border(g_pal.pillEdge, 1.f);
+        g.DrawPath(&border, &card);
+    } else {
+        // 浅色 Phase 1 平面化：与主面板同规格 —— 纯平底色 + 1px 细边，无内阴影
+        SolidBrush bg(g_pal.panelBg);
+        g.FillPath(&bg, &card);
+        Pen border(g_pal.panelBorder, 1.f);
+        g.DrawPath(&border, &card);
+    }
 }
 
-void DrawSettingsChrome(Graphics& g, int W, int H){
+void DrawSettingsChrome(Graphics& g, int W, int /*H*/){
     SolidBrush tb(g_pal.text);
     SolidBrush sb(g_pal.sub);
     Font fb(L"Microsoft YaHei UI", FS(14.f), FontStyleRegular, UnitPixel);
@@ -269,7 +277,7 @@ void DrawSettingsChrome(Graphics& g, int W, int H){
     g.DrawLine(&sep, SET_L, 96.f, SET_R, 96.f);
 }
 
-void DrawSettingsContent(Graphics& g, int W, int H){
+void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
     SolidBrush tb(g_pal.text);
     SolidBrush sb(g_pal.sub);
     SolidBrush acc(g_dark ? g_pal.prog : g_pal.progDot);
@@ -432,7 +440,7 @@ void DrawSettingsContent(Graphics& g, int W, int H){
     }
 }
 
-void DrawSettingsStatus(Graphics& g, int W, int H){
+void DrawSettingsStatus(Graphics& g, int /*W*/, int H){
     SolidBrush sb(g_pal.sub);
     Font fs(L"Microsoft YaHei UI", FS(13.5f), FontStyleRegular, UnitPixel);
     SolidBrush eb(g_pal.danger);
@@ -463,7 +471,7 @@ RectF  CalPlusRect(int i){ return RectF(344.f, CalRowY(i) - 4.f, 30.f, 30.f); }
 
 RectF  CalResetRect(){ return RectF(SET_L, CalRowY((int)g_mons.size()) + 2.f, 130.f, 30.f); }
 
-void DrawCalibChrome(Graphics& g, int W, int H){
+void DrawCalibChrome(Graphics& g, int W, int /*H*/){
     SolidBrush tb(g_pal.text);
     SolidBrush sb(g_pal.sub);
     Font ft(L"Microsoft YaHei UI", FS(22.f), FontStyleBold, UnitPixel);
@@ -478,7 +486,7 @@ void DrawCalibChrome(Graphics& g, int W, int H){
     g.DrawLine(&sep, SET_L, 102.f, SET_R, 102.f);
 }
 
-void DrawCalibContent(Graphics& g, int W, int H){
+void DrawCalibContent(Graphics& g, int /*W*/, int /*H*/){
     SolidBrush tb(g_pal.text);
     SolidBrush sb(g_pal.sub);
     SolidBrush acc(g_dark ? g_pal.prog : g_pal.progDot);

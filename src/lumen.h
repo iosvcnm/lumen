@@ -37,13 +37,13 @@ static const double PI = 3.14159265358979323846;
 #define IDR_DIAL_LIGHT 201
 #define IDR_DIAL_DARK  202
 
-static const wchar_t* kMsgClass   = L"LumenMsgWnd";
-static const wchar_t* kBcastClass = L"LumenBcastWnd";   // 顶层隐藏：接收系统广播转发给 g_msg
-static const wchar_t* kPanelClass = L"LumenPanelWnd";
-static const wchar_t* kOsdClass   = L"LumenOsdWnd";
-static const wchar_t* kBadgeClass = L"LumenBadgeWnd";       // 任务栏日/夜贴片（无底框图标）
-static const wchar_t* kBadgeInfoClass = L"LumenBadgeInfoWnd"; // 悬停读数（名称 + 数值，无底框）
-static const wchar_t* kCfgKey     = L"Software\\lumen";
+inline constexpr const wchar_t* kMsgClass   = L"LumenMsgWnd";
+inline constexpr const wchar_t* kBcastClass = L"LumenBcastWnd";   // 顶层隐藏：接收系统广播转发给 g_msg
+inline constexpr const wchar_t* kPanelClass = L"LumenPanelWnd";
+inline constexpr const wchar_t* kOsdClass   = L"LumenOsdWnd";
+inline constexpr const wchar_t* kBadgeClass = L"LumenBadgeWnd";       // 任务栏日/夜贴片（无底框图标）
+inline constexpr const wchar_t* kBadgeInfoClass = L"LumenBadgeInfoWnd"; // 悬停读数（名称 + 数值，无底框）
+inline constexpr const wchar_t* kCfgKey     = L"Software\\lumen";
 
 #define WM_TRAY   (WM_APP + 1)
 #define WM_SHOW   (WM_APP + 2)
@@ -100,7 +100,8 @@ struct Pal {
           icon, text, sub, hint, pill, pillEdge, btn1, btn2, shadow,
           track, trackShade, prog, progDot,
           pillHover, menuBg, menuHover, danger, osdBg, osdText, osdSub, border,
-          raisedHi, raisedSh, disc, discSh, iconHi;   // 拟物：左上高光 / 右下落影 / 凹盘 / 浮雕高光
+          raisedHi, raisedSh, disc, discSh, iconHi,   // 拟物：左上高光 / 右下落影 / 凹盘 / 浮雕高光
+          panelBg, panelBorder;   // Phase 1 平面化：纯平底色 + 1px 细边（主面板/子页卡片容器）
 };
 
 // —— 新拟物（Soft-UI）专用色板：与 g_pal 完全隔离，设置页 / OSD / 任务栏贴片不受影响 ——
@@ -448,7 +449,7 @@ inline int PageH() {
 inline void InvalidateBaseCache() { g_baseDirty = true; }
 inline void TouchPageCache() { g_pageCacheDirty = true; }
 
-static int Scale(int v) { return MulDiv(v, g_dpi, 96); }
+inline int Scale(int v) { return MulDiv(v, g_dpi, 96); }
 inline float FS(float px) { return px * g_fontScale; }
 
 // ---- 函数原型 ----
@@ -525,7 +526,6 @@ void DrawAuto(Graphics& g, float cx, float cy, float r, Color c);
 void DrawGear(Graphics& g, float cx, float cy, float r, Color c);
 void DrawPower(Graphics& g, float cx, float cy, float r, Color c);
 void DrawTracked(Graphics& g, const wchar_t* s, Font& f, Brush& b, float cx, float y, float track);
-void CardInsetShadow(Graphics& g, int W, int H);
 void AddSquirclePath(GraphicsPath& p, RectF r, float radius);
 void DrawNeumorphicShadow(Graphics& g, RectF base, float radius, float dx, float dy, float spread, Color color, int steps = 10, float core = 0.35f);
 void DrawInnerShadowClip(Graphics& g, GraphicsPath& path, float dx, float dy, float width, Color color, int steps = 6);

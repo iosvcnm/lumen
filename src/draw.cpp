@@ -520,30 +520,31 @@ void DrawPanelStatic(Graphics& g, int W, int H){
     GraphicsPath card;
     RoundRect(card, RectF(0, 0, (float)W, (float)H), 40.f);
     if (g_dark) {
-        // 深色：垂直渐变（顶部略亮 → 底部更深），衬托 dial_dark.png 底座自身投影
+        // 深色：Phase 4 统一平面化，暂保留原渐变底 + 渐变轮廓
         LinearGradientBrush bg(PointF(0, 0), PointF(0.f, (float)H),
                                Color(0xFF, 0x23, 0x30, 0x40),
                                Color(0xFF, 0x17, 0x20, 0x2B));
         g.FillPath(&bg, &card);
-    } else {
-        LinearGradientBrush bg(PointF(0, 0), PointF((float)W, (float)H), g_pal.bg1, g_pal.bg2);
-        g.FillPath(&bg, &card);
-    }
-    Pen border(g_pal.border, 1.f);
-    g.DrawPath(&border, &card);
-    if (g_dark) {
+        Pen border(g_pal.border, 1.f);
+        g.DrawPath(&border, &card);
         // 深色下在暗色桌面易丢失窗口边界：叠一条左上亮→右下暗的 1px 渐变轮廓
         LinearGradientBrush rim(PointF(0, 0), PointF((float)W, (float)H),
                                 Color(0x70, 0x90, 0xB0, 0xD4),
                                 Color(0x30, 0x5A, 0x74, 0x92));
         Pen rp(&rim, 1.f);
         g.DrawPath(&rp, &card);
+    } else {
+        // 浅色 Phase 1 平面化：纯平陶瓷白底 + 1px 极浅冷灰细边，无渐变无立体感
+        SolidBrush bg(g_pal.panelBg);
+        g.FillPath(&bg, &card);
+        Pen border(g_pal.panelBorder, 1.f);
+        g.DrawPath(&border, &card);
     }
-    CardInsetShadow(g, W, H);
+    // Phase 1：四周斜切高光/内阴影（CardInsetShadow）已整体移除
 
     SolidBrush tb(g_pal.text);
-    Font brand(L"Consolas", 19, FontStyleBold, UnitPixel);
-    DrawTracked(g, L"lumen", brand, tb, W / 2.f, 24.f, 5.0f);
+    Font brand(L"Consolas", 18, FontStyleBold, UnitPixel);
+    DrawTracked(g, L"lumen", brand, tb, W / 2.f, 26.f, 6.0f);
 
     // —— 3D 底座（PNG 预烘焙）→ 未激活刻度孔 → 内雕中心图标 ——
     {

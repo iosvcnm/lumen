@@ -428,7 +428,7 @@ void ApplyAutoBrightness(){
     Post(target);
 }
 
-LRESULT OnMsgRawInput(HWND hwnd, LPARAM lp){
+LRESULT OnMsgRawInput(HWND /*hwnd*/, LPARAM lp){
     BYTE buf[256];
     UINT sz = sizeof(buf);
     if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, buf, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1) {
@@ -502,7 +502,7 @@ void OnMsgWlCal(WPARAM wp){
     g_nid.uFlags &= ~NIF_INFO;
 }
 
-void OnMsgTimer(HWND hwnd, WPARAM wp){
+void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
     if (wp == TMR_SCREENOFF) {               // 熄屏后等任意输入再点亮
         if (!g_screenOff) { KillTimer(g_msg, TMR_SCREENOFF); return; }
         LASTINPUTINFO li{};
@@ -572,7 +572,7 @@ void OnMsgUpdate(WPARAM wp){
     free(tag);
 }
 
-void OnMsgDisplayChange(HWND hwnd, UINT msg, WPARAM wp){
+void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
     if (msg == WM_POWERBROADCAST &&
         (wp == PBT_APMSUSPEND || wp == PBT_APMRESUMESUSPEND || wp == PBT_APMRESUMEAUTOMATIC)) {
         OledReset();                   // OLED 提醒：睡眠/唤醒都按新的一段亮屏计
@@ -780,7 +780,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     g_inst = hInst;
 
     typedef BOOL(WINAPI* PFN_CTX)(HANDLE);
-    auto setctx = (PFN_CTX)GetProcAddress(GetModuleHandleW(L"user32.dll"),
+    auto setctx = (PFN_CTX)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"),
                                           "SetProcessDpiAwarenessContext");
     if (setctx) setctx((HANDLE)-4);
 

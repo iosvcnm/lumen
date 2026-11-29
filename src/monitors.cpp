@@ -955,7 +955,7 @@ struct Writer {
             auto gap = std::chrono::milliseconds(gapMs) - (std::chrono::steady_clock::now() - last);
             if (gap.count() > 0) std::this_thread::sleep_for(gap);
 
-            if (GetTickCount64() < sickUntil.load()) continue;   // 冷却期：丢弃硬件写入（状态层已记账）
+            if (GetTickCount64() < (ULONGLONG)sickUntil.load()) continue;   // 冷却期：丢弃硬件写入（状态层已记账；sickUntil 只为 0 或 now+8000，非负）
 
             // 写入放独立线程 + 4s 看门狗：DDC 卡死时放弃该批（子线程自行了结），
             // 主循环继续服务后续调节，冷却 8s 后自动重试，避免一条死写拖垮全部亮度功能

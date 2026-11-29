@@ -1,24 +1,8 @@
 // lumen panel — 主面板：窗口基础/命中/呈现/消息处理
 #include "lumen.h"
 
-void CardInsetShadow(Graphics& g, int W, int H){
-    // 裁剪区内缩 1.2px：Region 是像素级（无抗锯齿），贴边裁会把阴影压到卡片 AA 边缘上，
-    // 在圆角处形成阶梯脏边。内缩后阴影止于边缘内侧，最外圈交给描边与 alpha 渐变。
-    GraphicsPath edge;
-    RoundRect(edge, RectF(1.2f, 1.2f, (float)W - 2.4f, (float)H - 2.4f), 39.f);
-    Region rgn(&edge);
-    g.SetClip(&rgn);
-    BYTE a = g_dark ? 55 : 40;
-    LinearGradientBrush t(PointF(0, 0), PointF(0, 14.f), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&t, 0.f, 0.f, (float)W, 14.f);
-    LinearGradientBrush b(PointF(0, (float)H), PointF(0, (float)H - 14), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&b, 0.f, (float)H - 14.f, (float)W, 14.f);
-    LinearGradientBrush l(PointF(0, 0), PointF(14, 0), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&l, 0.f, 0.f, 14.f, (float)H);
-    LinearGradientBrush r(PointF((float)W, 0), PointF((float)W - 14, 0), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&r, (float)W - 14.f, 0.f, 14.f, (float)H);
-    g.ResetClip();
-}
+// Phase 1 平面化：四周斜切高光/内阴影（CardInsetShadow）已整体移除，
+// 卡片边缘由 1px 细边描边承担，不再有立体斜坡。
 
 void BindRound(HWND h, int w, int hgt, int rad, float k ){
     int r = (int)(Scale(rad) * k);
@@ -180,7 +164,6 @@ void PresentPanel(HWND hwnd){
         g.Restore(bs);
         DrawPanelDynamic(g, Wl, Hl);             // 动态层：刻度/进度/数值/胶囊/按钮
     } else {
-        int sepL = (g_page == 1) ? 96 : 102;
         int cntHl = (g_page == 1) ? SettingsPageH() : 160 + (int)g_mons.size() * 52;
         int cntH = (int)(cntHl * k);
 
@@ -335,7 +318,7 @@ void MatchSavedSelection(){
     }
 }
 
-void DrawMonitorMenu(Graphics& g, int W, int H){
+void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
     RectF box = MenuBox(H);
 
     // 阴影：三层低透明度向外扩散，和面板卡片同风格
@@ -654,7 +637,7 @@ bool SetAdvClick(HWND hwnd, int x, int sy){
     return false;
 }
 
-bool SetHotkeyClick(HWND hwnd, int x, int sy){
+bool SetHotkeyClick(HWND /*hwnd*/, int x, int sy){
     for (int i = 0; i < 3; ++i) {
         if (InRect(SetEditRect(i), x, sy) || InRect(SetKeyRect(i), x, sy)) {
             if (g_capSlot == i + 1) StopCapture();
@@ -789,7 +772,7 @@ LRESULT OnPanelLButtonDown(HWND hwnd, LPARAM lp){
     return 0;
 }
 
-LRESULT OnPanelWheel(HWND hwnd, WPARAM wp){
+LRESULT OnPanelWheel(HWND /*hwnd*/, WPARAM wp){
     if (g_page >= 1) {                   // 子页：滚轮滚动页内内容，每档 ±104 逻辑 px（缓动到位）
         if (!g_scrollDrag) {
             int d = GET_WHEEL_DELTA_WPARAM(wp);
@@ -893,7 +876,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     switch (msg) {
     case WM_CREATE: {
         typedef UINT(WINAPI* PFN)(HWND);
-        auto f = (PFN)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+        auto f = (PFN)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
         if (f) { UINT d = f(hwnd); if (d >= 96) g_dpi = (int)d; }
         return 0;
     }

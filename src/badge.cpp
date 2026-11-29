@@ -332,7 +332,7 @@ bool TaskbarRect(RECT* trOut, int* dpiOut, float* visFrac, RECT* monOut){
     *visFrac = (float)seen / (float)total;
     int dpi = 96;
     typedef UINT(WINAPI* PFN)(HWND);
-    static PFN fn = (PFN)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+    static PFN fn = (PFN)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
     if (fn) {
         UINT d = fn(shell);
         if (d >= 96) dpi = (int)d;
