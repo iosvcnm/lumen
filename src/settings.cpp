@@ -252,21 +252,13 @@ void DrawGithubCard(Graphics& g){
 }
 
 void DrawSubPageCard(Graphics& g, int W, int H){
+    // Phase 4：与主面板同规格 —— 双主题统一纯平底色 + 1px 细边，无渐变无内阴影
     GraphicsPath card;
     RoundRect(card, RectF(0, 0, (float)W, (float)H), 40.f);
-    if (g_dark) {
-        // 深色：Phase 4 统一平面化，暂保留原渐变底
-        LinearGradientBrush bg(PointF(0, 0), PointF(0, (float)H), g_pal.bg1, g_pal.bg2);
-        g.FillPath(&bg, &card);
-        Pen border(g_pal.pillEdge, 1.f);
-        g.DrawPath(&border, &card);
-    } else {
-        // 浅色 Phase 1 平面化：与主面板同规格 —— 纯平底色 + 1px 细边，无内阴影
-        SolidBrush bg(g_pal.panelBg);
-        g.FillPath(&bg, &card);
-        Pen border(g_pal.panelBorder, 1.f);
-        g.DrawPath(&border, &card);
-    }
+    SolidBrush bg(g_pal.panelBg);
+    g.FillPath(&bg, &card);
+    Pen border(g_pal.panelBorder, 1.f);
+    g.DrawPath(&border, &card);
 }
 
 void DrawSettingsChrome(Graphics& g, int W, int /*H*/){
@@ -387,9 +379,23 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
         g.DrawString(tr(S_DDCKILL), -1, &fl, PointF(SET_L, SetAdvRowY(6)), &tb);
         ToggleTrack(g, SetAdvToggleRect(6).X, SetAdvToggleRect(6).Y, g_ddcOff != 0, g_dark);
 
-        // 第 11 行：静止自动降暗（无操作 2 分钟降至 40%，键鼠一动立即恢复）
+        // 第 11 行：静止自动降暗（无操作触发，键鼠一动立即恢复）
         g.DrawString(tr(S_IDLEDIM), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
         ToggleTrack(g, SetAdvToggleRect(7).X, SetAdvToggleRect(7).Y, g_idleDim != 0, g_dark);
+
+        // 第 12 行：降暗时间（无操作多少分钟触发，1–60）
+        g.DrawString(tr(S_IDLEDIMT), -1, &fl, PointF(SET_L, SetAdvRowY(8)), &tb);
+        swprintf(buf, 32, g_lang == 2 ? L"%d min" : L"%d 分", g_idleDimMin);
+        g.DrawString(buf, -1, &fv13, SetIdleMinValue(), &rgt, &tb);
+        MiniButton(g, SetIdleMinMinus().X, SetIdleMinMinus().Y, false);
+        MiniButton(g, SetIdleMinPlus().X, SetIdleMinPlus().Y, true);
+
+        // 第 13 行：降暗幅度（降到基准的百分比，10–90，步进 5）
+        g.DrawString(tr(S_IDLEDIMP), -1, &fl, PointF(SET_L, SetAdvRowY(9)), &tb);
+        swprintf(buf, 32, L"%d%%", g_idleDimPct);
+        g.DrawString(buf, -1, &fv13, SetIdlePctValue(), &rgt, &tb);
+        MiniButton(g, SetIdlePctMinus().X, SetIdlePctMinus().Y, false);
+        MiniButton(g, SetIdlePctPlus().X, SetIdlePctPlus().Y, true);
 
     }
 

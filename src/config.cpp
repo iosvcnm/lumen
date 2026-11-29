@@ -1,8 +1,7 @@
 // lumen config — 配置：注册表读写、快捷键注册、静止自动降暗
 #include "lumen.h"
 
-#define IDLE_DIM_PCT   40    // 静止降暗幅度：降到基准的 40%
-#define IDLE_DIM_FLOOR 5     // 降暗下限（%），对应 snippet 的 max(0.05, ...)
+#define IDLE_DIM_FLOOR 5     // 降暗下限（绝对 %），对应 snippet 的 max(0.05, ...)
 
 int RegGet(const wchar_t* name, int def){
     HKEY k = nullptr;
@@ -71,6 +70,8 @@ void LoadConfig(){
     g_setFold = RegGet(L"SetFold", 0) & 0x1F;  // 分组折叠状态：原有 bit0..3 含义不变，新增 bit4 亮度与显示
     g_wlMax = RegGet(L"WlMax", 0);
     g_idleDim = RegGet(L"IdleDim", 1) ? 1 : 0;   // 静止自动降暗，默认开
+    { int m = (int)RegGet(L"IdleDimMin", 2);  g_idleDimMin = (m >= 1 && m <= 60) ? m : 2; }
+    { int p = (int)RegGet(L"IdleDimPct", 40); g_idleDimPct = (p >= 10 && p <= 90) ? p : 40; }
     { int tx = RegGet(L"TrayX", -1), ty = RegGet(L"TrayY", -1);
       if (tx >= 0 && ty >= 0) { g_iconPt = POINT{tx, ty}; g_iconHover = true; } }
     g_osdPos.x = (int)RegGet(L"OsdX", (DWORD)-1);   // 屏幕坐标可为负（副屏在主屏左侧），-1 = 未拖过
@@ -170,8 +171,8 @@ void NotifyHotkeyFailures(){
 
 void IdleDimReset(){ g_idleDimmed = false; }   // 睡眠/熄屏/屏保：清降暗态，恢复后重新计时
 
-int dimPctOf(int base){                        // 降暗目标 = 基准 40%，下限 5%
-    int t = base * IDLE_DIM_PCT / 100;
+int dimPctOf(int base){                        // 降暗目标 = 基准 × g_idleDimPct，下限 5%
+    int t = base * g_idleDimPct / 100;
     return t < IDLE_DIM_FLOOR ? IDLE_DIM_FLOOR : t;
 }
 
@@ -188,24 +189,23 @@ static bool ForegroundFullscreen(){
            wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
 }
 
-// 静止自动降暗（TMR_IDLE 每秒巡检）：无键鼠操作 2 分钟降到基准 40%（下限 5%），
-// 键鼠一动 2s 平滑回基准。基准 = g_val（手动与定时调亮的共同目标）；
+// 静止自动降暗（TMR_IDLE 每秒巡检）：无键鼠操作满 g_idleDimMin 分钟降到基准的
+// g_idleDimPct（下限 5%），键鼠一动 2s 平滑回基准。基准 = g_val（手动与定时调亮的共同目标）；
 // 定时调亮在压暗期间更新基准时经 ApplyAutoBrightness 的 g_idleDimmed 分支重写压暗值，
 // 硬件保持暗态不闪跳。压暗态的写入也走 Post → Writer，与 DDC 节流/单屏偏移同源。
-#ifdef LUMEN_IDLE_TEST
-static const DWORD IDLE_DIM_AFTER_MS = 20000;   // 测试构建：无操作 20s 即降暗
-#else
-static const DWORD IDLE_DIM_AFTER_MS = 120000;  // 无操作 2 分钟
-#endif
-
 void IdleDimTick(){
     if (!g_idleDim || g_screenOff || !g_tray) return;
     LASTINPUTINFO li{};
     li.cbSize = sizeof(li);
     if (!GetLastInputInfo(&li)) return;
     DWORD idle = GetTickCount() - li.dwTime;
+#ifdef LUMEN_IDLE_TEST
+    const DWORD after = 20000;                        // 测试构建：无操作 20s 即降暗
+#else
+    const DWORD after = (DWORD)g_idleDimMin * 60000u;
+#endif
     if (!g_idleDimmed) {
-        if (idle < IDLE_DIM_AFTER_MS) return;
+        if (idle < after) return;
         if (g_saverTick || g_autoRamp) return;            // 屏保/自动亮度过渡中不插手
         if (ForegroundFullscreen()) return;
         int target = dimPctOf(g_val);

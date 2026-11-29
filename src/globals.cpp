@@ -28,6 +28,8 @@ std::atomic<bool> g_fail{false};
 
 int  g_cfgAuto = 0, g_cfgDelay = 25, g_cfgTheme = 0, g_cfgStart = 0;
 int  g_idleDim = 1;             // 静止自动降暗开关（注册表 IdleDim，默认开）
+int  g_idleDimMin = 2;          // 触发降暗的无操作分钟数（1–60，默认 2）
+int  g_idleDimPct = 40;         // 降暗幅度：降到基准的百分比（10–90，默认 40）
 bool g_idleDimmed = false;      // 当前处于静止降暗态
 int  g_dimBase = 0;             // 降暗前基准亮度（恢复目标）
 int  g_dimTarget = 0;           // 降暗目标亮度

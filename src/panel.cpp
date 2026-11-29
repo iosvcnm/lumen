@@ -635,6 +635,22 @@ bool SetAdvClick(HWND hwnd, int x, int sy){
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
+    if (InRect(SetIdleMinMinus(), x, sy) || InRect(SetIdleMinPlus(), x, sy)) {   // 降暗时间 1–60 分
+        bool plus = InRect(SetIdleMinPlus(), x, sy);
+        g_idleDimMin = plus ? (g_idleDimMin >= 60 ? 1 : g_idleDimMin + 1)
+                            : (g_idleDimMin <= 1 ? 60 : g_idleDimMin - 1);
+        RegPut(L"IdleDimMin", g_idleDimMin);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return true;
+    }
+    if (InRect(SetIdlePctMinus(), x, sy) || InRect(SetIdlePctPlus(), x, sy)) {   // 降暗幅度 10–90%，步进 5
+        bool plus = InRect(SetIdlePctPlus(), x, sy);
+        g_idleDimPct = plus ? (g_idleDimPct >= 90 ? 10 : g_idleDimPct + 5)
+                            : (g_idleDimPct <= 10 ? 90 : g_idleDimPct - 5);
+        RegPut(L"IdleDimPct", g_idleDimPct);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return true;
+    }
     return false;
 }
 

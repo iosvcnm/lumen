@@ -37,8 +37,8 @@ Pal DarkPal(){
     p.raisedSh  = Color(120, 0, 0, 0);
     p.disc      = Color(255, 31, 41, 56);
     p.discSh    = Color(255, 9, 13, 21);
-    p.panelBg    = Color(255, 38, 48, 63);      // Phase 4 统一深色平面化，先镜像现底色
-    p.panelBorder= Color(30, 255, 255, 255);
+    p.panelBg    = Color(255, 0x1C, 0x25, 0x31);   // Phase 4 曜石平面化：深邃炭黑平涂（原渐变 0x233040→0x17202B 取中）
+    p.panelBorder= Color(255, 0x3A, 0x48, 0x5C);   // 1px 冷灰蓝细边：暗桌面下可辨边界，与旋钮/胶囊/按钮同语言
     return p;
 }
 

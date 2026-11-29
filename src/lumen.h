@@ -157,6 +157,8 @@ extern bool g_dark;
 extern std::atomic<bool> g_fail;
 extern int g_cfgAuto, g_cfgDelay, g_cfgTheme, g_cfgStart;
 extern int g_idleDim;             // 静止自动降暗开关（注册表 IdleDim，默认开）
+extern int g_idleDimMin;          // 触发降暗的无操作分钟数（1–60，默认 2）
+extern int g_idleDimPct;          // 降暗幅度：降到基准的百分比（10–90，默认 40）
 extern bool g_idleDimmed;         // 当前处于静止降暗态
 extern int g_dimBase;             // 降暗前基准亮度（恢复目标）
 extern int g_dimTarget;           // 降暗目标亮度
@@ -380,7 +382,9 @@ static const int BADGE_HL = 30;
     X(S_DISPLAYADV, L"亮度与显示", L"Display & Brightness") \
     X(S_UNBOUND, L"未绑定", L"Unbound") \
     X(S_BINDHINT, L"按 Esc 解除绑定", L"Press Esc to unbind") \
-    X(S_IDLEDIM, L"静止自动降暗", L"Idle auto-dim")
+    X(S_IDLEDIM, L"静止自动降暗", L"Idle auto-dim") \
+    X(S_IDLEDIMT, L"降暗时间", L"Dim after") \
+    X(S_IDLEDIMP, L"降暗幅度", L"Dim to")
 
 enum {
 #define LUMEN_STR_ID(id, cn, en) id,
@@ -557,6 +561,12 @@ RectF SetDdcPlus();
 RectF SetStepValue();
 RectF SetStepMinus();
 RectF SetStepPlus();
+RectF SetIdleMinValue();
+RectF SetIdleMinMinus();
+RectF SetIdleMinPlus();
+RectF SetIdlePctValue();
+RectF SetIdlePctMinus();
+RectF SetIdlePctPlus();
 RectF SetEditRect(int i);
 RectF SetKeyRect(int i);
 RectF SetBackRect();
