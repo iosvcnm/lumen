@@ -679,6 +679,11 @@ bool MonUnsafeOsd(const Mon& m){
 
 void TurnOffSelectedScreen(){
     if (g_screenOff || g_restoring) return;
+    if (g_idleDimmed) {                // 静止降暗中熄屏：先恢复基准再快照，唤醒后亮度才正确
+        g_idleDimmed = false;
+        if (g_autoRamp) AutoRampStop();
+        Post(g_dimBase);
+    }
     g_offDevs.clear();
     g_offSaved.clear();
     g_offAll = false;
@@ -738,7 +743,7 @@ void TurnOffSelectedScreen(){
         PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, (LPARAM)2);
 
     g_screenOff = true;
-    OledReset();                       // OLED 提醒：熄屏即清零重计
+    IdleDimReset();                    // 熄屏：清降暗态，唤醒后重新计时
     g_offAt = GetTickCount();
     {   // 记录熄屏时的输入时间戳：点击按钮本身也会更新它，不能拿它当「用户又动了」
         LASTINPUTINFO li{};

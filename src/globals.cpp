@@ -27,14 +27,15 @@ bool g_dark = false;
 std::atomic<bool> g_fail{false};
 
 int  g_cfgAuto = 0, g_cfgDelay = 25, g_cfgTheme = 0, g_cfgStart = 0;
-int  g_oledH = 4;                 // OLED 连续亮屏提醒间隔（小时），0=关闭
-DWORD g_oledSec = 0;              // 连续亮屏秒数（睡眠/熄屏/屏保清零）
-bool g_oledNotified = false;      // 本轮已提醒，避免重复弹气泡
-bool g_oledPending = false;       // 已到间隔、等待用户无操作时再投递气泡
+int  g_idleDim = 1;             // 静止自动降暗开关（注册表 IdleDim，默认开）
+bool g_idleDimmed = false;      // 当前处于静止降暗态
+int  g_dimBase = 0;             // 降暗前基准亮度（恢复目标）
+int  g_dimTarget = 0;           // 降暗目标亮度
 // 自动亮度打开时的缓升过渡：从当前亮度 5 秒滑到目标（200ms 一 tick，25 步），手动调节立即取消
 bool g_autoRamp = false;       // 过渡进行中（timer 7，200ms 一 tick）
 bool g_autoEngaged = false;    // 自动亮度处于生效状态（0→1 的那一次 Apply 才启动过渡）
 bool g_rampPost = false;       // RampPost 标记：区分过渡自身写入与用户手动调节
+int  g_rampTicks = AUTO_RAMP_TICKS;   // 当前过渡的 tick 数（静止降暗恢复用 10=2s）
 int  g_autoFrom = 0, g_autoTo = 0, g_autoTick = 0;
 int  g_cfgStartH = 7, g_cfgEndH = 19;
 int  g_dayPct = 80, g_nightPct = 20;   // 到点后的目标亮度：日间 / 夜间

@@ -1,5 +1,8 @@
-// lumen config — 配置：注册表读写、快捷键注册、OLED 提醒
+// lumen config — 配置：注册表读写、快捷键注册、静止自动降暗
 #include "lumen.h"
+
+#define IDLE_DIM_PCT   40    // 静止降暗幅度：降到基准的 40%
+#define IDLE_DIM_FLOOR 5     // 降暗下限（%），对应 snippet 的 max(0.05, ...)
 
 int RegGet(const wchar_t* name, int def){
     HKEY k = nullptr;
@@ -67,8 +70,7 @@ void LoadConfig(){
     g_cfgBadge   = RegGet(L"TaskbarBadge", 0) ? 1 : 0;
     g_setFold = RegGet(L"SetFold", 0) & 0x1F;  // 分组折叠状态：原有 bit0..3 含义不变，新增 bit4 亮度与显示
     g_wlMax = RegGet(L"WlMax", 0);
-    { int oh = (int)RegGet(L"OledRemindH", 4);
-      g_oledH = (oh == 0 || (oh >= 1 && oh <= 12)) ? oh : 4; }
+    g_idleDim = RegGet(L"IdleDim", 1) ? 1 : 0;   // 静止自动降暗，默认开
     { int tx = RegGet(L"TrayX", -1), ty = RegGet(L"TrayY", -1);
       if (tx >= 0 && ty >= 0) { g_iconPt = POINT{tx, ty}; g_iconHover = true; } }
     g_osdPos.x = (int)RegGet(L"OsdX", (DWORD)-1);   // 屏幕坐标可为负（副屏在主屏左侧），-1 = 未拖过
@@ -166,48 +168,65 @@ void NotifyHotkeyFailures(){
     g_hkFail = 0;
 }
 
-void OledReset(){ g_oledSec = 0; g_oledNotified = false; g_oledPending = false; }
+void IdleDimReset(){ g_idleDimmed = false; }   // 睡眠/熄屏/屏保：清降暗态，恢复后重新计时
 
-// OLED 提醒的投递时机：亮屏满间隔只「记账」（g_oledPending），气泡等用户无操作
-// 2 分钟且屏幕仍亮时才弹——正在使用时提醒是打扰，人也腾不出手去熄屏；
-// 无操作 = GetLastInputInfo 距上次输入超过 OLED_IDLE_GRACE_MS。
-// 已知边界：挂机看视频（无键鼠输入但内容非静止）也会被视为无操作弹出。
-#define OLED_IDLE_GRACE_MS 120000u   // 无操作判定的宽限期（2 分钟）
-
-void OledTick(){
-    if (!g_oledH || g_screenOff || !g_tray) return;
-    if (g_oledNotified || g_oledPending) return;
-#ifdef LUMEN_OLED_TEST
-    DWORD limit = 20;                // 测试构建：20 tick（20s）即到点
-#else
-    DWORD limit = (DWORD)g_oledH * 3600u;
-#endif
-    if (g_oledSec < 0xFFFFFFFFu) ++g_oledSec;
-    if (g_oledSec < limit) return;
-    g_oledPending = true;            // 到点只记账，投递交给 OledIdleCheck
+int dimPctOf(int base){                        // 降暗目标 = 基准 40%，下限 5%
+    int t = base * IDLE_DIM_PCT / 100;
+    return t < IDLE_DIM_FLOOR ? IDLE_DIM_FLOOR : t;
 }
 
-void OledIdleCheck(){
-    if (!g_oledPending || g_screenOff || !g_tray) return;
+// 全屏窗口（视频/游戏）检查：前台窗口盖满所在显示器即视为忙碌，不降暗
+static bool ForegroundFullscreen(){
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    RECT wr{};
+    if (!GetWindowRect(fg, &wr)) return false;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+    return wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top &&
+           wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
+}
+
+// 静止自动降暗（TMR_IDLE 每秒巡检）：无键鼠操作 2 分钟降到基准 40%（下限 5%），
+// 键鼠一动 2s 平滑回基准。基准 = g_val（手动与定时调亮的共同目标）；
+// 定时调亮在压暗期间更新基准时经 ApplyAutoBrightness 的 g_idleDimmed 分支重写压暗值，
+// 硬件保持暗态不闪跳。压暗态的写入也走 Post → Writer，与 DDC 节流/单屏偏移同源。
+#ifdef LUMEN_IDLE_TEST
+static const DWORD IDLE_DIM_AFTER_MS = 20000;   // 测试构建：无操作 20s 即降暗
+#else
+static const DWORD IDLE_DIM_AFTER_MS = 120000;  // 无操作 2 分钟
+#endif
+
+void IdleDimTick(){
+    if (!g_idleDim || g_screenOff || !g_tray) return;
     LASTINPUTINFO li{};
     li.cbSize = sizeof(li);
     if (!GetLastInputInfo(&li)) return;
-#ifdef LUMEN_OLED_TEST
-    const DWORD grace = 10000;       // 测试构建：无操作 10s 即投递
-#else
-    const DWORD grace = OLED_IDLE_GRACE_MS;
-#endif
-    if (GetTickCount() - li.dwTime < grace) return;
-    g_oledPending = false;
-    g_oledNotified = true;
-    wchar_t body[192];
-    swprintf(body, 192, tr(S_OLEDMSG), g_oledH);
-    g_nid.uFlags |= NIF_INFO;
-    wcsncpy(g_nid.szInfo, body, 255);  g_nid.szInfo[255] = 0;
-    wcsncpy(g_nid.szInfoTitle, tr(S_OLEDREST), 63); g_nid.szInfoTitle[63] = 0;
-    g_nid.dwInfoFlags = NIIF_INFO;
-    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-    g_nid.uFlags &= ~NIF_INFO;
+    DWORD idle = GetTickCount() - li.dwTime;
+    if (!g_idleDimmed) {
+        if (idle < IDLE_DIM_AFTER_MS) return;
+        if (g_saverTick || g_autoRamp) return;            // 屏保/自动亮度过渡中不插手
+        if (ForegroundFullscreen()) return;
+        int target = dimPctOf(g_val);
+        if (target >= g_val) return;                      // 已经够暗
+        g_dimBase = g_val;
+        g_dimTarget = target;
+        g_idleDimmed = true;
+        StartAutoRamp(g_dimBase, g_dimTarget, AUTO_RAMP_TICKS);   // 5s 平滑降暗
+    } else {
+        if (idle < 2000) {                                // 键鼠动了 → 恢复
+            g_idleDimmed = false;
+            if (g_autoRamp || g_val == g_dimTarget)
+                StartAutoRamp(g_val, g_dimBase, 10);      // 2s 平滑回基准（顺带停掉未完的降暗过渡）
+            return;
+        }
+        if (g_val != g_dimTarget) {                       // 无输入但基准被改（定时调亮等）：重新压暗
+            g_dimBase = g_val;
+            g_dimTarget = dimPctOf(g_dimBase);
+            Post(g_dimTarget);
+        }
+    }
 }
 
 void QueueHotkey(int slot, UINT mod, UINT vk){

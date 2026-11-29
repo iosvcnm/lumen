@@ -64,7 +64,7 @@ enum {
     TMR_HK_MSG       = 9,   // 面板 2.2s：热键提示红字
     TMR_PEND_HOTKEY  = 10,  // 面板 220ms：待注册热键延迟落盘
     TMR_SAVER        = 11,  // g_msg 1s：屏保退出轮询
-    TMR_OLED         = 12,  // g_msg 1s：OLED 连续亮屏计时（勿挂 16ms 快循环——v1.5.0 曾因此把小时当 16ms 计，几分钟就弹提醒）
+    TMR_IDLE         = 12,  // g_msg 1s：静止自动降暗巡检（勿挂 16ms 快循环——v1.5.0 曾把小时当 16ms 计）
     TMR_WAKE_REPLAY  = 13,  // g_msg 700ms：唤醒/屏保退出后延迟重放亮度
 };
 
@@ -156,13 +156,14 @@ extern int g_val;
 extern bool g_dark;
 extern std::atomic<bool> g_fail;
 extern int g_cfgAuto, g_cfgDelay, g_cfgTheme, g_cfgStart;
-extern int g_oledH;
-extern DWORD g_oledSec;
-extern bool g_oledNotified;
-extern bool g_oledPending;
+extern int g_idleDim;             // 静止自动降暗开关（注册表 IdleDim，默认开）
+extern bool g_idleDimmed;         // 当前处于静止降暗态
+extern int g_dimBase;             // 降暗前基准亮度（恢复目标）
+extern int g_dimTarget;           // 降暗目标亮度
 extern bool g_autoRamp;
 extern bool g_autoEngaged;
 extern bool g_rampPost;
+extern int g_rampTicks;
 extern int g_autoFrom, g_autoTo, g_autoTick;
 extern int g_cfgStartH, g_cfgEndH;
 extern int g_dayPct, g_nightPct;
@@ -275,14 +276,14 @@ static const float DIAL_SCALE      = 0.955f;
 static const float KNOB_R  = 110.f;
 static const float DOT_R   = 174.f;
 static const float TRACK_R = 106.f * DIAL_SCALE;   // 底图凹槽平底中线，随 dialRect 缩放
-static const float PCT_Y   = 390.f;   // 数值下移 6px：为 Phase 2 底座下缘留呼吸
-static const float PILL_Y  = 434.f;
+static const float PCT_Y   = 364.f;   // Phase 3：数值/胶囊上移，收紧弧轨→数值→胶囊的纵向节奏
+static const float PILL_Y  = 418.f;
 static const float PILL_W  = 196.f;
 static const float PILL_H  = 38.f;
-static const float HINT_Y  = 477.f;
-static const float BTN_CY  = 528.f;
-static const float BTN_R   = 27.f;
-static const float BTN_DX  = 60.f;
+static const float HINT_Y  = 460.f;
+static const float BTN_CY  = 524.f;
+static const float BTN_R   = 21.5f;   // 四按钮整行左右缘 = 200±(1.5*51+21.5) = 200±98，与胶囊缘对齐
+static const float BTN_DX  = 51.f;
 // Phase 2 平面旋钮几何（静态层与动态层共用）：开放式 C 型弧轨 + 内圈点阵 + 简洁中心旋钮。
 // 角度约定与 TrackHit/DragTo 同源：屏幕角（0°=右、90°=下，y 向下顺时针增），
 // 弧轨从 135°（左下）顺时针扫 270° 到 405°（右下），底部开口 90°。
@@ -379,8 +380,7 @@ static const int BADGE_HL = 30;
     X(S_DISPLAYADV, L"亮度与显示", L"Display & Brightness") \
     X(S_UNBOUND, L"未绑定", L"Unbound") \
     X(S_BINDHINT, L"按 Esc 解除绑定", L"Press Esc to unbind") \
-    X(S_OLEDREST, L"OLED 像素刷新提醒", L"OLED pixel refresh reminder") \
-    X(S_OLEDMSG, L"已连续使用 %d 小时，建议暂离熄屏让 OLED 自动执行像素补偿。", L"Continuous use for %d hours. Step away and let the OLED run its pixel compensation.")
+    X(S_IDLEDIM, L"静止自动降暗", L"Idle auto-dim")
 
 enum {
 #define LUMEN_STR_ID(id, cn, en) id,
@@ -459,9 +459,9 @@ void UnbindHotkey(int slot);
 void ApplyHotkey(int slot, UINT mod, UINT vk);
 void RegisterHotkeys();
 void NotifyHotkeyFailures();
-void OledReset();
-void OledTick();
-void OledIdleCheck();
+void IdleDimReset();
+void IdleDimTick();
+int  dimPctOf(int base);
 void QueueHotkey(int slot, UINT mod, UINT vk);
 bool HotkeyValid(UINT mod, UINT vk);
 void StopCapture();
@@ -519,11 +519,8 @@ void DrawPower(Graphics& g, float cx, float cy, float r, Color c);
 void DrawTracked(Graphics& g, const wchar_t* s, Font& f, Brush& b, float cx, float y, float track);
 void AddSquirclePath(GraphicsPath& p, RectF r, float radius);
 void DrawNeumorphicShadow(Graphics& g, RectF base, float radius, float dx, float dy, float spread, Color color, int steps = 10, float core = 0.35f);
-void DrawInnerShadowClip(Graphics& g, GraphicsPath& path, float dx, float dy, float width, Color color, int steps = 6);
-Color MixC(Color a, Color b, float t);
 void DrawFlatDial(Graphics& g);
-void DrawNeuConvex(Graphics& g, RectF r, float radius, Color fillA, Color fillB, float dx, float dy, float spread, bool pressed);
-void DrawNeuCircle(Graphics& g, float cx, float cy, float r, bool hot, bool pressed);
+void DrawFlatCircle(Graphics& g, float cx, float cy, float r, bool hot, bool pressed);
 void DrawPanelStatic(Graphics& g, int W, int H);
 void DrawPanelDynamic(Graphics& g, int W, int H);
 void BindRound(HWND h, int w, int hgt, int rad, float k = 1.0f);
@@ -560,9 +557,6 @@ RectF SetDdcPlus();
 RectF SetStepValue();
 RectF SetStepMinus();
 RectF SetStepPlus();
-RectF SetOledValue();
-RectF SetOledMinus();
-RectF SetOledPlus();
 RectF SetEditRect(int i);
 RectF SetKeyRect(int i);
 RectF SetBackRect();
@@ -664,7 +658,7 @@ LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp);
 void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG, LONG, DWORD, DWORD);
 void RampPost(int pct);
 void AutoRampTick();
-void StartAutoRamp(int from, int to);
+void StartAutoRamp(int from, int to, int ticks);
 void ApplyAutoBrightness();
 LRESULT OnMsgRawInput(HWND hwnd, LPARAM lp);
 void OnMsgWlCal(WPARAM wp);

@@ -388,15 +388,16 @@ void RampPost(int pct){
 void AutoRampTick(){
     if (!g_autoRamp || g_screenOff) { AutoRampStop(); return; }   // 关闭开关不打断过渡，滑完为止；熄屏仍终止
     ++g_autoTick;
-    if (g_autoTick >= AUTO_RAMP_TICKS) { AutoRampStop(); Post(g_autoTo); return; }
-    int v = (int)lround(g_autoFrom + (g_autoTo - g_autoFrom) * (double)g_autoTick / AUTO_RAMP_TICKS);
+    if (g_autoTick >= g_rampTicks) { AutoRampStop(); Post(g_autoTo); return; }
+    int v = (int)lround(g_autoFrom + (g_autoTo - g_autoFrom) * (double)g_autoTick / g_rampTicks);
     if (v != g_val) RampPost(v);
 }
 
-void StartAutoRamp(int from, int to){
+void StartAutoRamp(int from, int to, int ticks){
     g_autoFrom = from;
     g_autoTo   = to;
     g_autoTick = 0;
+    g_rampTicks = (ticks > 0) ? ticks : AUTO_RAMP_TICKS;
     g_autoRamp = true;
     SetTimer(g_msg, TMR_AUTO_RAMP, AUTO_RAMP_TIMER_MS, nullptr);
 }
@@ -417,11 +418,17 @@ void ApplyAutoBrightness(){
     else if (h < s1 + ramp) pct = day + (night - day) * (h - s1) / ramp;      // 到结束时间：降到夜间亮度
     else                    pct = night;                                      // 夜间保持
     int target = (int)lround(pct);
+    if (g_idleDimmed) {                       // 静止降暗中：只更新基准并重写压暗值，硬件保持暗态不闪跳
+        g_dimBase = target;
+        g_dimTarget = dimPctOf(g_dimBase);
+        Post(g_dimTarget);
+        return;
+    }
     if (!g_autoEngaged) {                     // 刚打开（0→1）：从当前亮度 5 秒滑到目标，不跳变
         g_autoEngaged = true;
         if (g_autoRamp) return;
         int cur = g_val;
-        if (target != cur && abs(target - cur) >= 2) { StartAutoRamp(cur, target); return; }
+        if (target != cur && abs(target - cur) >= 2) { StartAutoRamp(cur, target, AUTO_RAMP_TICKS); return; }
     } else if (g_autoRamp) {
         return;                               // 过渡进行中：60s 定时器不插手，每 tick 收敛到目标
     }
@@ -549,9 +556,8 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
     if (wp == TMR_FAST) {
         BadgeMaintain();                        // 任务栏贴片：位置/显隐/DPI/主题/设备名同步
     }
-    if (wp == TMR_OLED) {
-        OledTick();                             // OLED 连续亮屏计时（1s 一跳；到点只记账）
-        OledIdleCheck();                        // 已记账且用户无操作 2 分钟 → 此刻才弹气泡
+    if (wp == TMR_IDLE) {
+        IdleDimTick();                          // 静止自动降暗巡检（1s 一跳）
     }
     if (wp == TMR_HDR_POLL && RefreshHdrFlags(g_mons) && g_hwnd)
         InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
@@ -575,7 +581,7 @@ void OnMsgUpdate(WPARAM wp){
 void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
     if (msg == WM_POWERBROADCAST &&
         (wp == PBT_APMSUSPEND || wp == PBT_APMRESUMESUSPEND || wp == PBT_APMRESUMEAUTOMATIC)) {
-        OledReset();                   // OLED 提醒：睡眠/唤醒都按新的一段亮屏计
+        IdleDimReset();                // 睡眠/唤醒：清降暗态，唤醒后重新计时
         // 休眠唤醒：显示器常把亮度寄存器复位，延迟强制重放一次
         KillTimer(g_msg, TMR_WAKE_REPLAY);
         SetTimer(g_msg, TMR_WAKE_REPLAY, 700, nullptr);
@@ -659,7 +665,7 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
 
     case WM_SYSCOMMAND:
         if ((wp & 0xFFF0) == SC_SCREENSAVE) {
-            OledReset();                   // OLED 提醒：屏保视为熄屏
+            IdleDimReset();                // 屏保视为熄屏：清降暗态
             LASTINPUTINFO li{};
             li.cbSize = sizeof(li);
             g_saverInputBase = GetLastInputInfo(&li) ? li.dwTime : 0;
@@ -815,7 +821,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     NotifyHotkeyFailures();
     SetTimer(g_msg, TMR_AUTO, 60000, nullptr);
     SetTimer(g_msg, TMR_HDR_POLL, 3000, nullptr);   // HDR 状态轮询
-    SetTimer(g_msg, TMR_OLED, 1000, nullptr);       // OLED 连续亮屏计时（1s 一跳）
+    SetTimer(g_msg, TMR_IDLE, 1000, nullptr);       // 静止自动降暗巡检（1s 一跳）
     g_mouseLL = SetWindowsHookExW(WH_MOUSE_LL, MouseLL, g_inst, 0);   // 托盘滚轮
     g_winHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
                                 nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);

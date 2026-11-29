@@ -25,7 +25,7 @@ void RefreshSetLayout(){
     // 视觉顺序：通用(0) / 快捷键(1) / 鼠标与键盘(2) / 亮度与显示(4) / 关于(3)
     // 折叠位语义不变（bit3=关于、bit4=亮度），只改 Y 分配顺序；已保存的 SetFold 全部兼容
     static const float bodyH[5] = { 4 * SET_ROW, 3 * SET_HKROW, 4 * SET_ROW,
-                                    8.f + GH_CARD_H, 8 * SET_ROW };
+                                    8.f + GH_CARD_H, 10 * SET_ROW };
     static const int visOrder[5] = { 0, 1, 2, 4, 3 };   // 视觉位置 → 组 ID
     float y = 104.f;                       // 首组标题（页首分隔线 y=96 下方）
     for (int vp = 0; vp < 5; ++vp) {
@@ -84,11 +84,17 @@ RectF  SetStepMinus(){ return RectF(312.f, SetAdvRowY(3) - 6.f, 30.f, 30.f); }
 
 RectF  SetStepPlus(){ return RectF(344.f, SetAdvRowY(3) - 6.f, 30.f, 30.f); }
 
-RectF  SetOledValue(){ return RectF(232.f, SetAdvRowY(7) - 6.f, 50.f, 28.f); }
+RectF  SetIdleMinValue(){ return RectF(232.f, SetAdvRowY(8) - 6.f, 50.f, 28.f); }
 
-RectF  SetOledMinus(){ return RectF(286.f, SetAdvRowY(7) - 6.f, 30.f, 30.f); }
+RectF  SetIdleMinMinus(){ return RectF(286.f, SetAdvRowY(8) - 6.f, 30.f, 30.f); }
 
-RectF  SetOledPlus(){ return RectF(320.f, SetAdvRowY(7) - 6.f, 30.f, 30.f); }
+RectF  SetIdleMinPlus(){ return RectF(320.f, SetAdvRowY(8) - 6.f, 30.f, 30.f); }
+
+RectF  SetIdlePctValue(){ return RectF(232.f, SetAdvRowY(9) - 6.f, 50.f, 28.f); }
+
+RectF  SetIdlePctMinus(){ return RectF(286.f, SetAdvRowY(9) - 6.f, 30.f, 30.f); }
+
+RectF  SetIdlePctPlus(){ return RectF(320.f, SetAdvRowY(9) - 6.f, 30.f, 30.f); }
 
 RectF  SetEditRect(int i){ return RectF(SET_R - 72.f, SetHkY(i), 72.f, 30.f); }
 
@@ -381,12 +387,9 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
         g.DrawString(tr(S_DDCKILL), -1, &fl, PointF(SET_L, SetAdvRowY(6)), &tb);
         ToggleTrack(g, SetAdvToggleRect(6).X, SetAdvToggleRect(6).Y, g_ddcOff != 0, g_dark);
 
-        // 第 11 行：OLED 像素刷新提醒间隔
-        g.DrawString(tr(S_OLEDREST), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
-        swprintf(buf, 32, g_oledH ? L"%d h" : L"off", g_oledH);
-        g.DrawString(buf, -1, &fv13, SetOledValue(), &rgt, &tb);
-        MiniButton(g, SetOledMinus().X, SetOledMinus().Y, false);
-        MiniButton(g, SetOledPlus().X, SetOledPlus().Y, true);
+        // 第 11 行：静止自动降暗（无操作 2 分钟降至 40%，键鼠一动立即恢复）
+        g.DrawString(tr(S_IDLEDIM), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
+        ToggleTrack(g, SetAdvToggleRect(7).X, SetAdvToggleRect(7).Y, g_idleDim != 0, g_dark);
 
     }
 

@@ -624,14 +624,14 @@ bool SetAdvClick(HWND hwnd, int x, int sy){
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
-    if (InRect(SetOledMinus(), x, sy) || InRect(SetOledPlus(), x, sy)) {
-        bool plus = InRect(SetOledPlus(), x, sy);
-        int h = g_oledH;
-        if (plus) h = (h >= 12) ? 0 : h + 1;
-        else      h = (h <= 0) ? 12 : h - 1;
-        g_oledH = h;
-        RegPut(L"OledRemindH", g_oledH);
-        OledReset();                   // 改间隔后重新计时
+    if (InRect(SetAdvToggleRect(7), x, sy)) {       // 静止自动降暗
+        g_idleDim = g_idleDim ? 0 : 1;
+        RegPut(L"IdleDim", g_idleDim);
+        if (!g_idleDim && g_idleDimmed) {           // 关掉即恢复基准，不留在暗态
+            g_idleDimmed = false;
+            if (g_autoRamp) AutoRampStop();
+            Post(g_dimBase);
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
