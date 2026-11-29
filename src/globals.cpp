@@ -154,6 +154,13 @@ NameCache g_nm;
 std::thread g_nameTh;
 bool        g_namesDone = false;
 
+// 刻度光晕精灵：主题变化时烘焙一次，动态层每帧只做 DrawImage（避免每点重建 PathGradientBrush）
+Bitmap* g_glowBmp  = nullptr;
+bool    g_glowDark = false;
+
+// 底图缓存：仅主题切换时重载（DPI 缩放交给 GDI+ 高质量插值）
+Bitmap* g_dialBmp = nullptr;
+bool    g_dialBmpDark = false;
 // ---------------------------------------------------------------- OSD
 
 wchar_t g_osdMode[12] = L"";   // 非空：OSD 显示主题模式而非亮度百分比

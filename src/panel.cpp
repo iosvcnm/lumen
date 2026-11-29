@@ -1,8 +1,24 @@
 // lumen panel — 主面板：窗口基础/命中/呈现/消息处理
 #include "lumen.h"
 
-// Phase 1 平面化：四周斜切高光/内阴影（CardInsetShadow）已整体移除，
-// 卡片边缘由 1px 细边描边承担，不再有立体斜坡。
+void CardInsetShadow(Graphics& g, int W, int H){
+    // 裁剪区内缩 1.2px：Region 是像素级（无抗锯齿），贴边裁会把阴影压到卡片 AA 边缘上，
+    // 在圆角处形成阶梯脏边。内缩后阴影止于边缘内侧，最外圈交给描边与 alpha 渐变。
+    GraphicsPath edge;
+    RoundRect(edge, RectF(1.2f, 1.2f, (float)W - 2.4f, (float)H - 2.4f), 39.f);
+    Region rgn(&edge);
+    g.SetClip(&rgn);
+    BYTE a = g_dark ? 55 : 40;
+    LinearGradientBrush t(PointF(0, 0), PointF(0, 14.f), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
+    g.FillRectangle(&t, 0.f, 0.f, (float)W, 14.f);
+    LinearGradientBrush b(PointF(0, (float)H), PointF(0, (float)H - 14), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
+    g.FillRectangle(&b, 0.f, (float)H - 14.f, (float)W, 14.f);
+    LinearGradientBrush l(PointF(0, 0), PointF(14, 0), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
+    g.FillRectangle(&l, 0.f, 0.f, 14.f, (float)H);
+    LinearGradientBrush r(PointF((float)W, 0), PointF((float)W - 14, 0), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
+    g.FillRectangle(&r, (float)W - 14.f, 0.f, 14.f, (float)H);
+    g.ResetClip();
+}
 
 void BindRound(HWND h, int w, int hgt, int rad, float k ){
     int r = (int)(Scale(rad) * k);
@@ -245,11 +261,10 @@ int TrackHit(int x, int y){
     double deg = atan2(dy, dx) * 180.0 / PI;
     double t = deg + 90.0;
     if (t < 0) t += 360.0;
-    // Phase 2：与 C 弧轨同源的角度映射（起点 135°、跨度 270°，底部开口 90°）
-    double rel = t - (DIAL_START_DEG + 90.0);
+    double rel = t - 210.0;
     if (rel < 0) rel += 360.0;
-    if (rel > DIAL_SWEEP_DEG) return -1;
-    return (int)lround(rel / DIAL_SWEEP_DEG * 100.0);
+    if (rel > 300.0) return -1;
+    return (int)lround(rel / 300.0 * 100.0);
 }
 
 void DragTo(int x, int y){
@@ -258,10 +273,10 @@ void DragTo(int x, int y){
     double deg = atan2(dy, dx) * 180.0 / PI;
     double t = deg + 90.0;
     if (t < 0) t += 360.0;
-    double rel = t - (DIAL_START_DEG + 90.0);
+    double rel = t - 210.0;
     if (rel < 0) rel += 360.0;
-    if (rel > DIAL_SWEEP_DEG) return;
-    int nv = (int)lround(rel / DIAL_SWEEP_DEG * 100.0);
+    if (rel > 300.0) return;
+    int nv = (int)lround(rel / 300.0 * 100.0);
     int delta = nv - g_val;
     delta = std::max(-5, std::min(5, delta));
     if (delta) Post(g_val + delta);
@@ -609,7 +624,7 @@ bool SetAdvClick(HWND hwnd, int x, int sy){
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
-    if (InRect(SetAdvToggleRect(4), x, sy)) {       // 软件调光（自托盘迁入）
+    if (InRect(SetAdvToggleRect(6), x, sy)) {       // 软件调光（自托盘迁入）
         DoGammaToggle();
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
@@ -618,13 +633,13 @@ bool SetAdvClick(HWND hwnd, int x, int sy){
         DoCalWL();
         return true;
     }
-    if (InRect(SetAdvToggleRect(6), x, sy)) {       // 精确熄屏（DDC 0xD6）
+    if (InRect(SetAdvToggleRect(8), x, sy)) {       // 精确熄屏（DDC 0xD6）
         g_ddcOff = g_ddcOff ? 0 : 1;
         RegPut(L"DdcScreenOff", g_ddcOff);
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
-    if (InRect(SetAdvToggleRect(7), x, sy)) {       // 静止自动降暗
+    if (InRect(SetAdvToggleRect(1), x, sy)) {       // 静止自动降暗（紧挨按时调节）
         g_idleDim = g_idleDim ? 0 : 1;
         RegPut(L"IdleDim", g_idleDim);
         if (!g_idleDim && g_idleDimmed) {           // 关掉即恢复基准，不留在暗态

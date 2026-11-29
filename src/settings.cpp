@@ -25,7 +25,7 @@ void RefreshSetLayout(){
     // 视觉顺序：通用(0) / 快捷键(1) / 鼠标与键盘(2) / 亮度与显示(4) / 关于(3)
     // 折叠位语义不变（bit3=关于、bit4=亮度），只改 Y 分配顺序；已保存的 SetFold 全部兼容
     static const float bodyH[5] = { 4 * SET_ROW, 3 * SET_HKROW, 4 * SET_ROW,
-                                    8.f + GH_CARD_H, 10 * SET_ROW };
+                                    8.f + GH_CARD_H, 9 * SET_ROW };
     static const int visOrder[5] = { 0, 1, 2, 4, 3 };   // 视觉位置 → 组 ID
     float y = 104.f;                       // 首组标题（页首分隔线 y=96 下方）
     for (int vp = 0; vp < 5; ++vp) {
@@ -60,41 +60,41 @@ RectF  SetToggleRect(int i){ return RectF(SET_R - 44.f, SetRowY(i) - 4.f, 44.f, 
 
 RectF  SetAdvToggleRect(int i){ return RectF(SET_R - 44.f, SetAdvRowY(i) - 4.f, 44.f, 24.f); }
 
-RectF  SetTimeValueRect(int i){ return RectF(96.f,  SetAdvRowY(i-1) - 6.f, 48.f, 28.f); }
+RectF  SetTimeValueRect(int i){ return RectF(96.f,  SetAdvRowY(i+1) - 6.f, 48.f, 28.f); }
 
-RectF  SetTimeMinusRect(int i){ return RectF(146.f, SetAdvRowY(i-1) - 6.f, 30.f, 30.f); }
+RectF  SetTimeMinusRect(int i){ return RectF(146.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
 
-RectF  SetTimePlusRect(int i){ return RectF(178.f, SetAdvRowY(i-1) - 6.f, 30.f, 30.f); }
+RectF  SetTimePlusRect(int i){ return RectF(178.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
 
-RectF  SetPctValueRect(int i){ return RectF(268.f, SetAdvRowY(i-1) - 6.f, 42.f, 28.f); }
+RectF  SetPctValueRect(int i){ return RectF(268.f, SetAdvRowY(i+1) - 6.f, 42.f, 28.f); }
 
-RectF  SetPctMinusRect(int i){ return RectF(312.f, SetAdvRowY(i-1) - 6.f, 30.f, 30.f); }
+RectF  SetPctMinusRect(int i){ return RectF(312.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
 
-RectF  SetPctPlusRect(int i){ return RectF(344.f, SetAdvRowY(i-1) - 6.f, 30.f, 30.f); }
+RectF  SetPctPlusRect(int i){ return RectF(344.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
 
-RectF  SetDdcValue(){ return RectF(114.f, SetAdvRowY(3) - 6.f, 54.f, 28.f); }
+RectF  SetDdcValue(){ return RectF(114.f, SetAdvRowY(5) - 6.f, 54.f, 28.f); }
 
-RectF  SetDdcMinus(){ return RectF(170.f, SetAdvRowY(3) - 6.f, 30.f, 30.f); }
+RectF  SetDdcMinus(){ return RectF(170.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
 
-RectF  SetDdcPlus(){ return RectF(200.f, SetAdvRowY(3) - 6.f, 30.f, 30.f); }
+RectF  SetDdcPlus(){ return RectF(200.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
 
-RectF  SetStepValue(){ return RectF(282.f, SetAdvRowY(3) - 6.f, 26.f, 28.f); }
+RectF  SetStepValue(){ return RectF(282.f, SetAdvRowY(5) - 6.f, 26.f, 28.f); }
 
-RectF  SetStepMinus(){ return RectF(312.f, SetAdvRowY(3) - 6.f, 30.f, 30.f); }
+RectF  SetStepMinus(){ return RectF(312.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
 
-RectF  SetStepPlus(){ return RectF(344.f, SetAdvRowY(3) - 6.f, 30.f, 30.f); }
+RectF  SetStepPlus(){ return RectF(344.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
 
-RectF  SetIdleMinValue(){ return RectF(232.f, SetAdvRowY(8) - 6.f, 50.f, 28.f); }
+RectF  SetIdleMinValue(){ return RectF(96.f, SetAdvRowY(2) - 6.f, 48.f, 28.f); }
 
-RectF  SetIdleMinMinus(){ return RectF(286.f, SetAdvRowY(8) - 6.f, 30.f, 30.f); }
+RectF  SetIdleMinMinus(){ return RectF(146.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
 
-RectF  SetIdleMinPlus(){ return RectF(320.f, SetAdvRowY(8) - 6.f, 30.f, 30.f); }
+RectF  SetIdleMinPlus(){ return RectF(178.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
 
-RectF  SetIdlePctValue(){ return RectF(232.f, SetAdvRowY(9) - 6.f, 50.f, 28.f); }
+RectF  SetIdlePctValue(){ return RectF(268.f, SetAdvRowY(2) - 6.f, 42.f, 28.f); }
 
-RectF  SetIdlePctMinus(){ return RectF(286.f, SetAdvRowY(9) - 6.f, 30.f, 30.f); }
+RectF  SetIdlePctMinus(){ return RectF(312.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
 
-RectF  SetIdlePctPlus(){ return RectF(320.f, SetAdvRowY(9) - 6.f, 30.f, 30.f); }
+RectF  SetIdlePctPlus(){ return RectF(344.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
 
 RectF  SetEditRect(int i){ return RectF(SET_R - 72.f, SetHkY(i), 72.f, 30.f); }
 
@@ -114,7 +114,7 @@ RectF  SetFontMinusRect(){ return RectF(312.f, SetRowY(2) - 6.f, 30.f, 30.f); }
 
 RectF  SetFontPlusRect(){ return RectF(344.f, SetRowY(2) - 6.f, 30.f, 30.f); }
 
-RectF  SetCalWLRect(){ return RectF(SET_L - 8.f, SetAdvRowY(5) - 6.f, SET_R - SET_L + 16.f, 34.f); }
+RectF  SetCalWLRect(){ return RectF(SET_L - 8.f, SetAdvRowY(7) - 6.f, SET_R - SET_L + 16.f, 34.f); }
 
 RectF  SetCalWheelRect(){ return RectF(SET_L - 8.f, SetMouseRowY(3) - 6.f, SET_R - SET_L + 16.f, 34.f); }
 
@@ -252,13 +252,13 @@ void DrawGithubCard(Graphics& g){
 }
 
 void DrawSubPageCard(Graphics& g, int W, int H){
-    // Phase 4：与主面板同规格 —— 双主题统一纯平底色 + 1px 细边，无渐变无内阴影
+    LinearGradientBrush bg(PointF(0, 0), PointF(0, (float)H), g_pal.bg1, g_pal.bg2);
     GraphicsPath card;
     RoundRect(card, RectF(0, 0, (float)W, (float)H), 40.f);
-    SolidBrush bg(g_pal.panelBg);
     g.FillPath(&bg, &card);
-    Pen border(g_pal.panelBorder, 1.f);
+    Pen border(g_pal.pillEdge, 1.f);
     g.DrawPath(&border, &card);
+    CardInsetShadow(g, W, H);
 }
 
 void DrawSettingsChrome(Graphics& g, int W, int /*H*/){
@@ -333,16 +333,31 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
         ToggleTrack(g, SetToggleRect(3).X, SetToggleRect(3).Y, g_cfgBadge != 0, g_dark);
     }
 
-    if (g_setFold & 16) {  // 亮度与显示：自动调度 / 设备高级 / HDR
+    if (g_setFold & 16) {  // 亮度与显示：自动调度 / 静止降暗 / 设备高级 / HDR
         g.DrawString(tr(S_AUTOBR), -1, &fl, PointF(SET_L, SetAdvRowY(0)), &tb);
         ToggleTrack(g, SetAdvToggleRect(0).X, SetAdvToggleRect(0).Y, g_cfgAuto != 0, g_dark);
 
         Font fv13(L"Microsoft YaHei UI", FS(13.f), FontStyleBold, UnitPixel);
         Font fv12(L"Microsoft YaHei UI", FS(12.f), FontStyleBold, UnitPixel);   // 双列数值：12px 才放得下 "08:00" 不折行
+
+        // 第 2 行：静止降暗参数——左 降暗时间 / 右 降暗幅度，两列同排
+        g.DrawString(tr(S_IDLEDIMT), -1, &fl, PointF(SET_L, SetAdvRowY(2)), &tb);
+        g.DrawString(tr(S_IDLEDIMP), -1, &fs, PointF(216.f, SetAdvRowY(2) + 2), &sb);
+
+        swprintf(buf, 32, g_lang == 2 ? L"%d min" : L"%d 分", g_idleDimMin);
+        g.DrawString(buf, -1, &fv12, SetIdleMinValue(), &rgt, &tb);
+        MiniButton(g, SetIdleMinMinus().X, SetIdleMinMinus().Y, false);
+        MiniButton(g, SetIdleMinPlus().X, SetIdleMinPlus().Y, true);
+
+        swprintf(buf, 32, L"%d%%", g_idleDimPct);
+        g.DrawString(buf, -1, &fv12, SetIdlePctValue(), &rgt, &tb);
+        MiniButton(g, SetIdlePctMinus().X, SetIdlePctMinus().Y, false);
+        MiniButton(g, SetIdlePctPlus().X, SetIdlePctPlus().Y, true);
+
         for (int i = 2; i <= 3; ++i) {
             // 左列：时间；右列：到点后的目标亮度，两列同排
-            g.DrawString(i == 2 ? tr(S_STARTH) : tr(S_ENDH), -1, &fl, PointF(SET_L, SetAdvRowY(i-1)), &sb);
-            g.DrawString(i == 2 ? tr(S_DAYBR) : tr(S_NIGHTBR), -1, &fs, PointF(216.f, SetAdvRowY(i-1) + 2), &sb);
+            g.DrawString(i == 2 ? tr(S_STARTH) : tr(S_ENDH), -1, &fl, PointF(SET_L, SetAdvRowY(i+1)), &sb);
+            g.DrawString(i == 2 ? tr(S_DAYBR) : tr(S_NIGHTBR), -1, &fs, PointF(216.f, SetAdvRowY(i+1) + 2), &sb);
 
             swprintf(buf, 32, L"%02d:00", i == 2 ? g_cfgStartH : g_cfgEndH);
             g.DrawString(buf, -1, &fv12, SetTimeValueRect(i), &rgt, &tb);
@@ -354,48 +369,34 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
             MiniButton(g, SetPctMinusRect(i).X, SetPctMinusRect(i).Y, false);
             MiniButton(g, SetPctPlusRect(i).X, SetPctPlusRect(i).Y, true);
         }
-        // 第 4 行：左 DDC 间隔 / 右 步长
-        g.DrawString(tr(S_DDC), -1, &fl, PointF(SET_L, SetAdvRowY(3)), &tb);
+        // 第 6 行：左 DDC 间隔 / 右 步长
+        g.DrawString(tr(S_DDC), -1, &fl, PointF(SET_L, SetAdvRowY(5)), &tb);
         swprintf(buf, 32, L"%d ms", g_cfgDelay);
         g.DrawString(buf, -1, &fv13, SetDdcValue(), &rgt, &tb);
         RectF dm = SetDdcMinus(), dp = SetDdcPlus();
         MiniButton(g, dm.X, dm.Y, false);
         MiniButton(g, dp.X, dp.Y, true);
-        g.DrawString(tr(S_STEP), -1, &fl, PointF(250.f, SetAdvRowY(3)), &tb);
+        g.DrawString(tr(S_STEP), -1, &fl, PointF(250.f, SetAdvRowY(5)), &tb);
         swprintf(buf, 32, L"%d", g_step);
         g.DrawString(buf, -1, &fv13, SetStepValue(), &rgt, &tb);
         RectF sm = SetStepMinus(), sp = SetStepPlus();
         MiniButton(g, sm.X, sm.Y, false);
         MiniButton(g, sp.X, sp.Y, true);
 
-        // 第 8 行：软件调光（HDR 显示器用，自托盘迁入）
-        g.DrawString(tr(S_GAMMA), -1, &fl, PointF(SET_L, SetAdvRowY(4)), &tb);
-        ToggleTrack(g, SetAdvToggleRect(4).X, SetAdvToggleRect(4).Y, g_gammaDim != 0, g_dark);
+        // 第 7 行：软件调光（HDR 显示器用，自托盘迁入）
+        g.DrawString(tr(S_GAMMA), -1, &fl, PointF(SET_L, SetAdvRowY(6)), &tb);
+        ToggleTrack(g, SetAdvToggleRect(6).X, SetAdvToggleRect(6).Y, g_gammaDim != 0, g_dark);
 
-        // 第 9 行：标定 HDR 基准亮度（整行点击，气泡报结果）
-        g.DrawString(tr(S_CAL), -1, &fl, PointF(SET_L, SetAdvRowY(5)), &tb);
+        // 第 8 行：标定 HDR 基准亮度（整行点击，气泡报结果）
+        g.DrawString(tr(S_CAL), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
 
-        // 第 10 行：精确熄屏（DDC 0xD6），默认关——MStar 方案显示器有永久损坏 OSD 的已知固件缺陷
-        g.DrawString(tr(S_DDCKILL), -1, &fl, PointF(SET_L, SetAdvRowY(6)), &tb);
-        ToggleTrack(g, SetAdvToggleRect(6).X, SetAdvToggleRect(6).Y, g_ddcOff != 0, g_dark);
+        // 第 9 行：精确熄屏（DDC 0xD6），默认关——MStar 方案显示器有永久损坏 OSD 的已知固件缺陷
+        g.DrawString(tr(S_DDCKILL), -1, &fl, PointF(SET_L, SetAdvRowY(8)), &tb);
+        ToggleTrack(g, SetAdvToggleRect(8).X, SetAdvToggleRect(8).Y, g_ddcOff != 0, g_dark);
 
-        // 第 11 行：静止自动降暗（无操作触发，键鼠一动立即恢复）
-        g.DrawString(tr(S_IDLEDIM), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
-        ToggleTrack(g, SetAdvToggleRect(7).X, SetAdvToggleRect(7).Y, g_idleDim != 0, g_dark);
-
-        // 第 12 行：降暗时间（无操作多少分钟触发，1–60）
-        g.DrawString(tr(S_IDLEDIMT), -1, &fl, PointF(SET_L, SetAdvRowY(8)), &tb);
-        swprintf(buf, 32, g_lang == 2 ? L"%d min" : L"%d 分", g_idleDimMin);
-        g.DrawString(buf, -1, &fv13, SetIdleMinValue(), &rgt, &tb);
-        MiniButton(g, SetIdleMinMinus().X, SetIdleMinMinus().Y, false);
-        MiniButton(g, SetIdleMinPlus().X, SetIdleMinPlus().Y, true);
-
-        // 第 13 行：降暗幅度（降到基准的百分比，10–90，步进 5）
-        g.DrawString(tr(S_IDLEDIMP), -1, &fl, PointF(SET_L, SetAdvRowY(9)), &tb);
-        swprintf(buf, 32, L"%d%%", g_idleDimPct);
-        g.DrawString(buf, -1, &fv13, SetIdlePctValue(), &rgt, &tb);
-        MiniButton(g, SetIdlePctMinus().X, SetIdlePctMinus().Y, false);
-        MiniButton(g, SetIdlePctPlus().X, SetIdlePctPlus().Y, true);
+        // 第 1 行（紧跟按时调节）：静止自动降暗开关
+        ToggleTrack(g, SetAdvToggleRect(1).X, SetAdvToggleRect(1).Y, g_idleDim != 0, g_dark);
+        g.DrawString(tr(S_IDLEDIM), -1, &fl, PointF(SET_L, SetAdvRowY(1)), &tb);
 
     }
 

@@ -34,6 +34,8 @@
 using namespace Gdiplus;
 
 static const double PI = 3.14159265358979323846;
+#define IDR_DIAL_LIGHT 201
+#define IDR_DIAL_DARK  202
 
 inline constexpr const wchar_t* kMsgClass   = L"LumenMsgWnd";
 inline constexpr const wchar_t* kBcastClass = L"LumenBcastWnd";   // 顶层隐藏：接收系统广播转发给 g_msg
@@ -98,15 +100,14 @@ struct Pal {
           icon, text, sub, hint, pill, pillEdge, btn1, btn2, shadow,
           track, trackShade, prog, progDot,
           pillHover, menuBg, menuHover, danger, osdBg, osdText, osdSub, border,
-          raisedHi, raisedSh, disc, discSh, iconHi,   // 拟物：左上高光 / 右下落影 / 凹盘 / 浮雕高光
-          panelBg, panelBorder;   // Phase 1 平面化：纯平底色 + 1px 细边（主面板/子页卡片容器）
+          raisedHi, raisedSh, disc, discSh, iconHi;   // 拟物：左上高光 / 右下落影 / 凹盘 / 浮雕高光
 };
 
 // —— 新拟物（Soft-UI）专用色板：与 g_pal 完全隔离，设置页 / OSD / 任务栏贴片不受影响 ——
-// 光源统一 135°（左上入射、右下投影）。取值见规范 §2.2；Phase 1 只定义，暂不参与绘制。
+// 光源统一 135°（左上入射、右下投影）。
 struct NeuPal {
     Color bgCanvas, bgBase, highlight, shadow,
-          trackWell, dotOff, dotOn,
+          trackWell, dotOff, dotOn, dotGlow,
           textPrimary, textMuted;
 };
 
@@ -260,6 +261,10 @@ extern std::atomic<long long> g_verifyDeadUntil;
 extern NameCache g_nm;
 extern std::thread g_nameTh;
 extern bool g_namesDone;
+extern Bitmap* g_glowBmp;
+extern bool g_glowDark;
+extern Bitmap* g_dialBmp;
+extern bool g_dialBmpDark;
 extern wchar_t g_osdMode[12];
 extern int g_setHover;
 extern SetLay g_setLay;
@@ -273,31 +278,35 @@ static const int   PANEL_W = 400;
 static const int   PANEL_H = 570;
 static const float KNOB_CX = 200.f;
 static const float KNOB_CY = 215.f;   // 底图上移：给底部数值/胶囊留出呼吸
-// dialRect 整体等比缩小 4.5%（用户指定 4%~5%）：底图与所有沿它定位的动态元素共用此系数
-static const float DIAL_SCALE      = 0.955f;
+// dialRect 整体等比缩放：底图与所有沿它定位的动态元素共用此系数。
+// 0.92 = v1.5.0 的 0.955 再按当前收紧后的纵向比例（PCT_Y=364）微缩，保证底座下缘留白
+static const float DIAL_SCALE      = 0.92f;
 static const float KNOB_R  = 110.f;
 static const float DOT_R   = 174.f;
 static const float TRACK_R = 106.f * DIAL_SCALE;   // 底图凹槽平底中线，随 dialRect 缩放
-static const float PCT_Y   = 364.f;   // Phase 3：数值/胶囊上移，收紧弧轨→数值→胶囊的纵向节奏
+static const float PCT_Y   = 364.f;   // 数值位置沿用当前校准（收紧弧轨→数值→胶囊的纵向节奏）
 static const float PILL_Y  = 418.f;
 static const float PILL_W  = 196.f;
 static const float PILL_H  = 38.f;
 static const float HINT_Y  = 460.f;
 static const float BTN_CY  = 524.f;
-static const float BTN_R   = 21.5f;   // 四按钮整行左右缘 = 200±(1.5*51+21.5) = 200±98，与胶囊缘对齐
+static const float BTN_R   = 21.5f;   // 四按钮整行左右缘 = 200±98，与胶囊缘对齐（沿用当前比例）
 static const float BTN_DX  = 51.f;
-// Phase 2 平面旋钮几何（静态层与动态层共用）：开放式 C 型弧轨 + 内圈点阵 + 简洁中心旋钮。
-// 角度约定与 TrackHit/DragTo 同源：屏幕角（0°=右、90°=下，y 向下顺时针增），
-// 弧轨从 135°（左下）顺时针扫 270° 到 405°（右下），底部开口 90°。
-// TRACK_R 保持不变，TrackHit/DragTo 的 ±20 命中带继续适用。
-static const float DIAL_START_DEG  = 135.f;   // C 弧起点（屏幕角）
-static const float DIAL_SWEEP_DEG  = 270.f;   // C 弧跨度（底部开口 90°）
-static const float TRACK_W         = 14.f;    // 弧轨宽度
-static const float DOT_RING_R      = 78.f;    // 内圈刻度点阵半径（轨道内侧）
-static const float DOT_R_FLAT      = 2.6f;    // 刻度点半径
-static const float FLAT_KNOB_R     = 64.f;    // 中心旋钮圆盘半径
-static const float HANDLE_R        = 8.5f;    // 进度弧端点手柄半径
-static const int   DIAL_N          = 30;      // 刻度点数（28~30，避免过密）
+// 主旋钮几何（静态层与动态层共用；数值与 v1.5.0 完全一致，命中测试不受影响）
+// 新拟物旋钮几何：刻度环半径刻意落在 TrackHit 的 146±20 命中带内，
+// 拖拽映射与 v1.5.0 完全一致（TrackHit / DragTo 未改动）。
+// 预烘焙底图：画布 358 逻辑px（含外投影），其中可见底座约 332
+static const float DIAL_CANVAS     = 358.f * DIAL_SCALE;
+static const float NEU_HOUSING_R   = 146.f * DIAL_SCALE;  // 手绘兜底底座半边长
+static const float NEU_HOUSING_RAD = 69.f * DIAL_SCALE;
+static const float WELL_OUTER      = 140.f * DIAL_SCALE;
+static const float WELL_INNER      = 112.f * DIAL_SCALE;
+static const float DIAL_DOT_R      = 106.f * DIAL_SCALE;  // 刻度点环：稳落凹槽平底中心
+static const float DOT_BASE_R      = 3.6f * DIAL_SCALE;
+static const int   DIAL_N          = 30;     // 刻度点数（28~30，避免过密）
+static const float KNOB_SKIRT_R    = 100.f * DIAL_SCALE;
+static const float KNOB_CAP_R      = 88.f * DIAL_SCALE;
+static const float NOTCH_R         = 74.f * DIAL_SCALE;
 static const int AUTO_RAMP_TICKS = 25;
 static const UINT AUTO_RAMP_TIMER_MS = 200;
 
@@ -521,13 +530,21 @@ void DrawAuto(Graphics& g, float cx, float cy, float r, Color c);
 void DrawGear(Graphics& g, float cx, float cy, float r, Color c);
 void DrawPower(Graphics& g, float cx, float cy, float r, Color c);
 void DrawTracked(Graphics& g, const wchar_t* s, Font& f, Brush& b, float cx, float y, float track);
+void CardInsetShadow(Graphics& g, int W, int H);
 void AddSquirclePath(GraphicsPath& p, RectF r, float radius);
 void DrawNeumorphicShadow(Graphics& g, RectF base, float radius, float dx, float dy, float spread, Color color, int steps = 10, float core = 0.35f);
 void DrawInnerShadowClip(Graphics& g, GraphicsPath& path, float dx, float dy, float width, Color color, int steps = 6);
 Color MixC(Color a, Color b, float t);
-void DrawFlatDial(Graphics& g);
+void EnsureGlowSprite();
+void DrawSquircleHousing(Graphics& g, RectF r, float radius);
+void DrawRecessedTrackWell(Graphics& g);
+Bitmap* LoadPngFromResource(HINSTANCE hInst, int resId);
+void DrawDialBase(Graphics& g);
+void DrawDialHoles(Graphics& g);
+void DrawPhysicalKnob(Graphics& g);
+void DrawEngravedCenterIcon(Graphics& g);
 void DrawNeuConvex(Graphics& g, RectF r, float radius, Color fillA, Color fillB, float dx, float dy, float spread, bool pressed);
-void DrawFlatCircle(Graphics& g, float cx, float cy, float r, bool hot, bool pressed);
+void DrawNeuCircle(Graphics& g, float cx, float cy, float r, bool hot, bool pressed);
 void DrawPanelStatic(Graphics& g, int W, int H);
 void DrawPanelDynamic(Graphics& g, int W, int H);
 void BindRound(HWND h, int w, int hgt, int rad, float k = 1.0f);

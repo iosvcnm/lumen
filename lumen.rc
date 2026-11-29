@@ -26,3 +26,6 @@ BEGIN
   END
 END
 
+// 预烘焙 3D 旋钮底图（静态层，运行时按 DPI 缩放）
+IDR_DIAL_LIGHT RCDATA "assets/dial_light.png"
+IDR_DIAL_DARK  RCDATA "assets/dial_dark.png"

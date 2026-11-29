@@ -37,8 +37,6 @@ Pal DarkPal(){
     p.raisedSh  = Color(120, 0, 0, 0);
     p.disc      = Color(255, 31, 41, 56);
     p.discSh    = Color(255, 9, 13, 21);
-    p.panelBg    = Color(255, 0x1C, 0x25, 0x31);   // Phase 4 曜石平面化：深邃炭黑平涂（原渐变 0x233040→0x17202B 取中）
-    p.panelBorder= Color(255, 0x3A, 0x48, 0x5C);   // 1px 冷灰蓝细边：暗桌面下可辨边界，与旋钮/胶囊/按钮同语言
     return p;
 }
 
@@ -78,8 +76,6 @@ Pal LightPal(){
     p.raisedSh  = Color(85, 122, 138, 164);
     p.disc      = Color(255, 238, 243, 249);
     p.discSh    = Color(255, 200, 211, 226);
-    p.panelBg    = Color(255, 0xF9, 0xFB, 0xFE);   // 陶瓷白：高洁净度冷白平底
-    p.panelBorder= Color(255, 0xE2, 0xE8, 0xF0);   // 1px 极浅冷灰细边
     return p;
 }
 
@@ -92,6 +88,7 @@ NeuPal DarkNeu(){
     p.trackWell   = Color(255, 0x10, 0x17, 0x20);
     p.dotOff      = Color(255, 0x36, 0x48, 0x5E);   // 深色模式提亮未激活刻度
     p.dotOn       = Color(255, 0xE8, 0xB4, 0x5A);
+    p.dotGlow     = Color(0x99, 0xF5, 0xB9, 0x52);   // 规范：0x99 琥珀光晕
     p.textPrimary = Color(255, 0xF2, 0xBE, 0x63);
     p.textMuted   = Color(255, 0x6B, 0x7B, 0x8E);
     return p;
@@ -106,6 +103,7 @@ NeuPal LightNeu(){
     p.trackWell   = Color(255, 0xDC, 0xE4, 0xEE);
     p.dotOff      = Color(255, 0xBC, 0xC7, 0xD6);   // 规范：提对比，让整圈轮廓更清晰
     p.dotOn       = Color(255, 0x4B, 0x64, 0x84);
+    p.dotGlow     = Color(0x44, 0x4B, 0x64, 0x84);
     p.textPrimary = Color(255, 0x2E, 0x43, 0x5C);
     p.textMuted   = Color(255, 0x7B, 0x8C, 0xA1);
     return p;
