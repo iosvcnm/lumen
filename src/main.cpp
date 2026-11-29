@@ -1,0 +1,887 @@
+// lumen main — 托盘/菜单/检查更新/主消息窗口/wWinMain
+#include "lumen.h"
+
+void AutoRampStop(){
+    if (g_autoRamp) {
+        g_autoRamp = false;
+        if (g_msg) KillTimer(g_msg, TMR_AUTO_RAMP);
+    }
+}
+
+HICON MakeIcon(int size){
+    Bitmap bmp(size, size, PixelFormat32bppARGB);
+    Graphics g(&bmp);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.Clear(Color(0, 0, 0, 0));
+    // 徽章风格（与 exe 图标参考图纸同源）：圆角方形 + 主题感知配色
+    float s = (float)size, inset = s * 0.05f, w = s - inset * 2;
+    GraphicsPath badge;
+    RoundRect(badge, RectF(inset, inset, w, w), w * 0.28f);
+    LinearGradientBrush bg(PointF(0, inset), PointF(0, inset + w),
+        g_dark ? Color(255, 38, 51, 74) : Color(255, 252, 253, 255),
+        g_dark ? Color(255, 19, 29, 44) : Color(255, 224, 231, 243));
+    g.FillPath(&bg, &badge);
+    Pen rim(g_dark ? Color(255, 58, 74, 102) : Color(255, 202, 212, 228), s * 0.03f);
+    g.DrawPath(&rim, &badge);
+    float c = size / 2.f;
+    // 与主面板按钮同源：浅色纯太阳 / 深色月亮
+    if (g_dark) DrawMoon(g, c, c, size * 0.26f, Color(255, 232, 192, 122));
+    else        DrawCleanSun(g, c, c, size * 0.26f, Color(255, 122, 150, 186));
+
+    HBITMAP hb = nullptr;
+    bmp.GetHBITMAP(Color(0, 0, 0, 0), &hb);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+    ICONINFO ii{};
+    ii.fIcon = TRUE;
+    ii.hbmColor = hb;
+    ii.hbmMask = mask;
+    HICON ic = CreateIconIndirect(&ii);
+    DeleteObject(hb);
+    DeleteObject(mask);
+    return ic;
+}
+
+void AddTray(){
+    if (g_tray) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray = false; }
+    int s = GetSystemMetrics(SM_CXSMICON);
+    if (s <= 0) s = 16;
+    if (g_icon) DestroyIcon((HICON)g_icon);
+    g_icon = MakeIcon(s);
+
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_msg;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAY;
+    g_nid.hIcon = (HICON)g_icon;
+    wcsncpy(g_nid.szTip, L"lumen", 127);
+    g_nid.szTip[127] = 0;
+    g_tray = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
+    g_nid.uVersion = NOTIFYICON_VERSION;
+    if (g_tray) Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
+
+    // 托盘滚轮走 Raw Input（EarTrumpet 同款）：Win11 不向溢出面板图标转发 WM_MOUSEWHEEL，
+    // 但原始输入直达本进程，配合图标矩形命中即可，无需 explorer 参与。幂等注册。
+    // 同时注册键盘：熄屏状态下按键也能收到，用于唤醒恢复。
+    // Consumer Control（0x0C/0x01）：键盘亮度键 0x006F/0x0070，Win11 不写外接屏 DDC，
+    // 由 lumen 接管（GitHub issue #2）；其余 consumer 键（音量等）忽略，RIDEV_INPUTSINK 不吞键。
+    RAWINPUTDEVICE rid[3]{};
+    rid[0].usUsagePage = 0x01;          // generic desktop
+    rid[0].usUsage = 0x02;              // mouse
+    rid[0].dwFlags = RIDEV_INPUTSINK;   // 无焦点也接收
+    rid[0].hwndTarget = g_msg;
+    rid[1].usUsagePage = 0x01;
+    rid[1].usUsage = 0x06;              // keyboard
+    rid[1].dwFlags = RIDEV_INPUTSINK;   // 无焦点也接收，不吞键，热键不受影响
+    rid[1].hwndTarget = g_msg;
+    rid[2].usUsagePage = 0x0C;
+    rid[2].usUsage = 0x01;              // consumer control
+    rid[2].dwFlags = RIDEV_INPUTSINK;
+    rid[2].hwndTarget = g_msg;
+    RegisterRawInputDevices(rid, 3, sizeof(RAWINPUTDEVICE));
+}
+
+bool IconRect(RECT* rc){
+    NOTIFYICONIDENTIFIER id{};
+    id.cbSize = sizeof(id);
+    id.hWnd = g_msg;
+    id.uID = 1;
+    if (Shell_NotifyIconGetRect(&id, rc) != S_OK) return false;
+    if (rc->right <= rc->left || rc->bottom <= rc->top) return false;
+    RECT virt{
+        GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+        GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+        GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    RECT tmp;
+    return IntersectRect(&tmp, rc, &virt) != FALSE;
+}
+
+void RemoveTray(){
+    if (g_tray) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray = false; }
+}
+
+void ShowPanel(){
+    if (!g_hwnd) {
+        g_mons = Scan();
+        ApplyNames(g_mons);
+        if (!g_namesDone) { g_namesDone = true; RefreshNamesAsync(); }
+        MatchSavedSelection();
+        g_page = g_wantSettings ? 1 : 0;
+        g_subScroll = 0;
+        g_wantSettings = false;
+        if (g_sel >= 0) {
+            g_val = g_mons[g_sel].pct;
+        } else {
+            int sum = 0, n = 0;
+            for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
+            g_val = n ? sum / n : 50;
+        }
+        g_dpi = 96;
+        g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, kPanelClass, L"lumen",
+            WS_POPUP, 0, 0, (int)(Scale(PANEL_W) * UI_SCALE), (int)(Scale(PageH()) * UI_SCALE),
+            nullptr, nullptr, g_inst, nullptr);
+        if (!g_hwnd) return;
+        g_panelBorn = GetTickCount();
+    }
+    PlacePanel();
+    ShowWindow(g_hwnd, SW_SHOW);
+    ForceForeground(g_hwnd);
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void TogglePanel(){
+    if (g_hwnd && IsWindowVisible(g_hwnd)) HidePanel();
+    else ShowPanel();
+}
+
+void DoCalWL(){
+    CreateThread(nullptr, 0, CalWLThread, nullptr, 0, nullptr);   // 6 秒采样，气泡报结果
+}
+
+void DoCalWheel(){
+    g_calibrating = true;
+    wchar_t info[96];
+    swprintf(info, 96, tr(S_CALIBHINT));
+    g_nid.uFlags |= NIF_INFO;
+    wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
+    wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+    g_nid.dwInfoFlags = NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    g_nid.uFlags &= ~NIF_INFO;
+}
+
+void DoGammaToggle(){
+    g_gammaDim = g_gammaDim ? 0 : 1;
+    RegPut(L"GammaDim", g_gammaDim);
+    if (!g_gammaDim) { ResetGammaAll(); OverlayCloseAll(); }   // 关闭即恢复
+    else Post(g_val);                        // 开启立即按当前亮度应用
+}
+
+void ShowMenu(){
+    POINT pt;
+    GetCursorPos(&pt);
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, tr(S_SHOWPANEL));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, 5, tr(S_SETTINGS));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_EXIT, tr(S_EXIT));
+    SetForegroundWindow(g_msg);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_msg, nullptr);
+    DestroyMenu(m);
+
+    if (cmd == 1) ShowPanel();
+    else if (cmd == 5) {
+        ShowPanel();
+        g_page = 1;
+        g_subScroll = 0;
+        PlacePanel();
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+    else if (cmd == ID_EXIT) PostMessageW(g_msg, WM_CLOSE, 0, 0);
+}
+
+bool HostIsPublic(const wchar_t* host){
+    ADDRINFOW* ai = nullptr;
+    ADDRINFOW hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (GetAddrInfoW(host, L"443", &hints, &ai) != 0) return false;
+    bool ok = ai != nullptr;
+    for (ADDRINFOW* p = ai; p && ok; p = p->ai_next) {
+        wchar_t ip[128] = L"";
+        DWORD len = 128;
+        if (WSAAddressToStringW(p->ai_addr, (DWORD)p->ai_addrlen, nullptr, ip, &len) != 0) continue;
+        if (wcsncmp(ip, L"127.", 4) == 0 || wcsncmp(ip, L"10.", 3) == 0 ||
+            wcsncmp(ip, L"192.168.", 8) == 0 || wcsncmp(ip, L"169.254.", 8) == 0 ||
+            wcsncmp(ip, L"0.", 2) == 0)
+            ok = false;
+        if (ok && wcsncmp(ip, L"172.", 4) == 0) {
+            int o2 = _wtoi(ip + 4);
+            if (o2 >= 16 && o2 <= 31) ok = false;
+        }
+        if (ok && p->ai_family == AF_INET6) {
+            if (wcsncmp(ip, L"::1", 3) == 0 || wcsncmp(ip, L"fc", 2) == 0 ||
+                wcsncmp(ip, L"fd", 2) == 0 || wcsncmp(ip, L"fe80", 4) == 0)
+                ok = false;
+        }
+    }
+    FreeAddrInfoW(ai);
+    return ok;
+}
+
+bool TagNewer(const wchar_t* tag){
+    int a1 = 0, a2 = 0, a3 = 0, b1 = 0, b2 = 0, b3 = 0;
+    swscanf(APP_VERSION, L"%d.%d.%d", &a1, &a2, &a3);
+    if (swscanf(tag, L"v%d.%d.%d", &b1, &b2, &b3) != 3 &&
+        swscanf(tag, L"%d.%d.%d", &b1, &b2, &b3) != 3) return false;
+    if (b1 != a1) return b1 > a1;
+    if (b2 != a2) return b2 > a2;
+    return b3 > a3;
+}
+
+DWORD WINAPI CheckUpdateTh(LPVOID){
+    Sleep(8000);
+    URL_COMPONENTSW uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[64] = L"", path[256] = L"";
+    uc.lpszHostName = host;  uc.dwHostNameLength = 63;
+    uc.lpszUrlPath = path;   uc.dwUrlPathLength = 255;
+    if (!WinHttpCrackUrl(L"https://api.github.com/repos/iosvcnm/lumen/releases/latest", 0, 0, &uc))
+        return 0;
+    if (wcscmp(host, L"api.github.com") != 0 || !HostIsPublic(host)) return 0;
+
+    HINTERNET ses = WinHttpOpen(L"lumen-update-check", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) return 0;
+    WinHttpSetTimeouts(ses, 5000, 5000, 5000, 5000);
+    HINTERNET con = WinHttpConnect(ses, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             WINHTTP_FLAG_SECURE) : nullptr;
+    std::string body;
+    if (req && WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                  WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(req, nullptr)) {
+        DWORD status = 0, sz = sizeof(status);
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+        if (status == 200) {
+            for (;;) {
+                DWORD rd = 0;
+                char buf[4096];
+                if (!WinHttpReadData(req, buf, sizeof(buf), &rd) || rd == 0) break;
+                body.append(buf, rd);
+                if (body.size() > 1 << 20) break;
+            }
+        }
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (con) WinHttpCloseHandle(con);
+    if (ses) WinHttpCloseHandle(ses);
+
+    size_t p = body.find("\"tag_name\":\"v");
+    if (p == std::string::npos) p = body.find("\"tag_name\":\"");
+    if (p == std::string::npos) return 0;
+    p += strlen("\"tag_name\":\"");
+    size_t e = body.find('"', p);
+    if (e == std::string::npos || e - p > 31) return 0;
+    std::string tag = body.substr(p, e - p);
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, tag.c_str(), -1, nullptr, 0);
+    if (wlen <= 0 || wlen > 32) return 0;
+    wchar_t* wtag = (wchar_t*)malloc(wlen * sizeof(wchar_t));
+    if (!wtag) return 0;
+    MultiByteToWideChar(CP_UTF8, 0, tag.c_str(), -1, wtag, wlen);
+    if (TagNewer(wtag)) PostMessageW(g_msg, WM_UPDATE, (WPARAM)wtag, 0);
+    else free(wtag);
+    return 0;
+}
+
+DWORD WINAPI CalWLThread(LPVOID){
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) {
+        PostMessageW(g_msg, WM_WLCAL, 0, 0);
+        return 0;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm,
+                           modes.data(), nullptr) != ERROR_SUCCESS || np == 0) {
+        PostMessageW(g_msg, WM_WLCAL, 0, 0);
+        return 0;
+    }
+    LUID a = paths[0].targetInfo.adapterId;
+    ULONG id = paths[0].targetInfo.id, mn = 0xFFFFFFFF, mx = 0;
+    for (int k = 0; k < 40; ++k) {
+        struct WLQ { DISPLAYCONFIG_DEVICE_INFO_HEADER header; ULONG SDRWhiteLevel; } w{};
+        w.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        w.header.size = sizeof(w);
+        w.header.adapterId = a; w.header.id = id;
+        if (DisplayConfigGetDeviceInfo(&w.header) == ERROR_SUCCESS && w.SDRWhiteLevel) {
+            if (w.SDRWhiteLevel < mn) mn = w.SDRWhiteLevel;
+            if (w.SDRWhiteLevel > mx) mx = w.SDRWhiteLevel;
+        }
+        Sleep(150);
+    }
+    PostMessageW(g_msg, WM_WLCAL, (WPARAM)(mx > mn + 300 ? mx : 0), 0);
+    return 0;
+}
+
+LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp){
+    // 任务栏贴片：点击全部由钩子接管并吞掉。任务栏在前台时会盖住贴片的命中层，
+    // 钩子仍能拿到点击；双击打开面板，也避免任务栏抢前台/误触底下的任务按钮。
+    if (code == HC_ACTION && g_msg && (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONUP)) {
+        auto* ms = (MOUSEHOOKSTRUCTEX*)lp;
+        bool inBadge = g_badgeShown && !g_calibrating && PtInRect(&g_badgeRect, ms->pt);
+        if (inBadge) {
+            if (wp == WM_LBUTTONDOWN) {
+                DWORD now = GetTickCount();
+                int tol = 8;
+                if (g_badgeLastClick &&
+                    now - g_badgeLastClick <= (DWORD)GetDoubleClickTime() &&
+                    abs(ms->pt.x - g_badgeLastClickPt.x) <= tol &&
+                    abs(ms->pt.y - g_badgeLastClickPt.y) <= tol) {
+                    g_badgeLastClick = 0;
+                    g_badgeHoverSince = 0;
+                    PostMessageW(g_msg, WM_BADGEOPEN, 0, 0);
+                } else {
+                    g_badgeLastClick = now;
+                    g_badgeLastClickPt = ms->pt;
+                }
+            }
+            return 1;
+        }
+        if (wp == WM_LBUTTONDOWN) g_badgeLastClick = 0;   // 在贴片外按下：打断双击序列
+    }
+    // 校准模式：点击任务栏托盘区内的 lumen 图标 → 记录光标位置为滚轮热区中心
+    if (code == HC_ACTION && g_calibrating && g_msg &&
+        (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONUP)) {
+        auto* ms = (MOUSEHOOKSTRUCTEX*)lp;
+        HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
+        HWND tn = shell ? FindWindowExW(shell, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
+        RECT r{};
+        if (tn && GetWindowRect(tn, &r) && PtInRect(&r, ms->pt) && wp == WM_LBUTTONUP) {
+            g_iconPt = ms->pt;
+            g_iconHover = true;
+            g_calibrating = false;
+            RegPut(L"TrayX", g_iconPt.x);
+            RegPut(L"TrayY", g_iconPt.y);
+            wchar_t info[96];
+            swprintf(info, 96, tr(S_CALDONE2), g_iconPt.x, g_iconPt.y);
+            g_nid.uFlags |= NIF_INFO;
+            wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
+            wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+            g_nid.dwInfoFlags = NIIF_INFO;
+            Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+            g_nid.uFlags &= ~NIF_INFO;
+            return 1;   // 吞掉这次点击（不触发面板开关）
+        }
+    }
+    // 滚轮不经过本钩子：统一由主窗口的 WM_INPUT（Raw Input）处理，
+    // 避免同一次滚轮在两条通路上各调一次亮度；钩子只负责上面的图标位置校准。
+    return CallNextHookEx(g_mouseLL, code, wp, lp);
+}
+
+void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG, LONG, DWORD, DWORD){
+    if (ev != EVENT_SYSTEM_FOREGROUND) return;
+    if (hwnd) {
+        if (hwnd == g_hwnd || hwnd == g_osd) return;
+        wchar_t cls[96]{};
+        GetClassNameW(hwnd, cls, 96);
+        if (!wcscmp(cls, kPanelClass) || !wcscmp(cls, kOsdClass)) return;
+        if (!wcscmp(cls, L"#32768")) return;                                  // 系统菜单
+        if (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"TrayNotifyWnd") ||
+            !wcscmp(cls, L"NotifyIconOverflowWindow") ||
+            !wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland")) return;    // 任务栏/托盘
+    }
+    DWORD now = GetTickCount();
+    if (g_hwnd && IsWindowVisible(g_hwnd) && now - g_panelBorn > 600 && !g_menuOpen && !g_dragging)
+        HidePanel();
+}
+
+void RampPost(int pct){
+    g_rampPost = true;
+    Post(pct);
+    g_rampPost = false;
+}
+
+void AutoRampTick(){
+    if (!g_autoRamp || g_screenOff) { AutoRampStop(); return; }   // 关闭开关不打断过渡，滑完为止；熄屏仍终止
+    ++g_autoTick;
+    if (g_autoTick >= AUTO_RAMP_TICKS) { AutoRampStop(); Post(g_autoTo); return; }
+    int v = (int)lround(g_autoFrom + (g_autoTo - g_autoFrom) * (double)g_autoTick / AUTO_RAMP_TICKS);
+    if (v != g_val) RampPost(v);
+}
+
+void StartAutoRamp(int from, int to){
+    g_autoFrom = from;
+    g_autoTo   = to;
+    g_autoTick = 0;
+    g_autoRamp = true;
+    SetTimer(g_msg, TMR_AUTO_RAMP, AUTO_RAMP_TIMER_MS, nullptr);
+}
+
+void ApplyAutoBrightness(){
+    if (!g_cfgAuto || g_screenOff) { g_autoEngaged = false; return; }   // 熄屏期间不写亮度，避免覆盖恢复快照与 Last_ 记忆
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    double h = st.wHour + st.wMinute / 60.0;
+    double s0 = g_cfgStartH, s1 = g_cfgEndH;
+    if (s1 <= s0) s1 = s0 + 1;
+    const double ramp = 8.0 / 60.0;          // 到点后 8 分钟渐变（用户要求的 5~10 分钟区间）
+    double day = g_dayPct, night = g_nightPct;
+    double pct;
+    if (h < s0)             pct = night;                                      // 天亮前
+    else if (h < s0 + ramp) pct = night + (day - night) * (h - s0) / ramp;    // 到开始时间：升到日间亮度
+    else if (h < s1)        pct = day;                                        // 白天保持
+    else if (h < s1 + ramp) pct = day + (night - day) * (h - s1) / ramp;      // 到结束时间：降到夜间亮度
+    else                    pct = night;                                      // 夜间保持
+    int target = (int)lround(pct);
+    if (!g_autoEngaged) {                     // 刚打开（0→1）：从当前亮度 5 秒滑到目标，不跳变
+        g_autoEngaged = true;
+        if (g_autoRamp) return;
+        int cur = g_val;
+        if (target != cur && abs(target - cur) >= 2) { StartAutoRamp(cur, target); return; }
+    } else if (g_autoRamp) {
+        return;                               // 过渡进行中：60s 定时器不插手，每 tick 收敛到目标
+    }
+    Post(target);
+}
+
+LRESULT OnMsgRawInput(HWND hwnd, LPARAM lp){
+    BYTE buf[256];
+    UINT sz = sizeof(buf);
+    if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, buf, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1) {
+        const RAWINPUT* ri = (const RAWINPUT*)buf;
+        if (ri->header.dwType == RIM_TYPEMOUSE && (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) {
+            short d = (short)ri->data.mouse.usButtonData;
+            if (d) {
+                POINT pt;
+                GetCursorPos(&pt);
+                if (BadgeHitTest(pt)) {
+                    // 贴片悬停滚轮：读数就在眼前，不再弹 OSD；按实际格数即时生效
+                    int steps = (d / WHEEL_DELTA) * g_step;
+                    if (!steps) steps = d > 0 ? 1 : -1;   // 高精度滚轮（delta < 120）
+                    Adjust(steps);                       // 按当前选中屏的实时值加减
+                    BadgeInfoShow();                     // 滚动时把「名称 + 新数值」亮出来
+                } else if (g_wheelTray) {
+                    RECT rc{};
+                    bool hit = IconRect(&rc) &&
+                               pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
+                    if (!hit && g_iconHover)          // 图标矩形取不到时，退回校准位置 ±20/±26
+                        hit = abs(pt.x - g_iconPt.x) <= 20 && abs(pt.y - g_iconPt.y) <= 26;
+                    if (hit) {
+                        // 按实际格数即时生效：快速滚动时数值跟手，写入频率由 Writer 合并
+                        int steps = (d / WHEEL_DELTA) * g_step;
+                        if (!steps) steps = d > 0 ? 1 : -1;   // 高精度滚轮（delta < 120）
+                        Post(g_val + steps);
+                        ShowOsd();
+                    }
+                }
+            }
+        } else if (ri->header.dwType == RIM_TYPEHID && g_keyBright) {
+            // 键盘亮度键（Consumer 0x006F 亮度+ / 0x0070 亮度−）：报告 = report ID + 16 位小端用法码，
+            // 不同键盘 report ID/布局不同，按 16 位窗口扫描匹配，不依赖固定偏移
+            unsigned long long now = GetTickCount64();
+            if (now - g_lastKeyTick >= 160) {          // 去抖：按住键 auto-repeat ~30/s，否则 OSD/写入被刷爆
+                const BYTE* rep = ri->data.hid.bRawData;
+                UINT len = ri->data.hid.dwSizeHid * ri->data.hid.dwCount;
+                if (len > 64) len = 64;                // consumer 报告极小；缓冲 256 字节，bRawData 偏移 <32，安全
+                for (UINT i = 0; i + 1 < len; ++i) {
+                    UINT16 u = (UINT16)rep[i] | ((UINT16)rep[i + 1] << 8);
+                    if (u == 0x006F || u == 0x0070) {
+                        g_lastKeyTick = now;
+                        Adjust(u == 0x006F ? g_step : -g_step);
+                        ShowOsd();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+void OnMsgWlCal(WPARAM wp){
+    ULONG mx = (ULONG)wp;
+    wchar_t info[128];
+    if (mx >= 1500 && mx <= 20000) {
+        g_wlMax = (int)mx;
+        RegPut(L"WlMax", g_wlMax);
+        RefreshHdrFlags(g_mons);
+        swprintf(info, 128, tr(S_CALDONE), mx);
+        Post(g_val);                      // 标定只刷新提示/诊断刻度，重放一次保持状态同步
+    } else {
+        swprintf(info, 128, tr(S_CALFAIL));
+    }
+    g_nid.uFlags |= NIF_INFO;
+    wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
+    wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+    g_nid.dwInfoFlags = NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    g_nid.uFlags &= ~NIF_INFO;
+}
+
+void OnMsgTimer(HWND hwnd, WPARAM wp){
+    if (wp == TMR_SCREENOFF) {               // 熄屏后等任意输入再点亮
+        if (!g_screenOff) { KillTimer(g_msg, TMR_SCREENOFF); return; }
+        LASTINPUTINFO li{};
+        li.cbSize = sizeof(li);
+        if (!GetLastInputInfo(&li)) return;
+        if (GetTickCount() - g_offAt < 3000) {
+            g_offInputBase = li.dwTime;      // 3 秒内的误触一律吞掉，不算唤醒输入
+            return;
+        }
+        if (li.dwTime != g_offInputBase) {
+            KillTimer(g_msg, TMR_SCREENOFF);
+            RestoreFromScreenOff();
+        }
+        return;
+    }
+    if (wp == TMR_SAVER) {                   // 屏保轮询：输入时间戳变化即判定屏保退出
+        if (!g_saverTick) { KillTimer(g_msg, TMR_SAVER); return; }
+        LASTINPUTINFO li{};
+        li.cbSize = sizeof(li);
+        if (GetLastInputInfo(&li) && li.dwTime != g_saverInputBase &&
+            GetTickCount() - g_saverTick >= 1000) {
+            KillTimer(g_msg, TMR_SAVER);
+            g_saverTick = 0;
+            SetTimer(g_msg, TMR_WAKE_REPLAY, 700, nullptr);   // 等显示稳定后强制重放
+        }
+        return;
+    }
+    if (wp == TMR_WAKE_REPLAY) {             // 屏保退出/唤醒后：恢复记忆亮度
+        KillTimer(g_msg, TMR_WAKE_REPLAY);
+        g_dispChangeTick = 0;                // 取消 gamma 写入静默期
+        WriterClearSick();         // 清除 DDC 写入冷却期
+        DropDcCache();                       // 休眠后 DC 可能失效，重建
+        g_mons = Scan();
+        ApplyNames(g_mons);
+        MatchSavedSelection();
+        RestoreBrightness(true);             // 强制重放：不能依赖差值判断
+        OverlayPrune();
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (wp == TMR_AUTO) ApplyAutoBrightness();
+    if (wp == TMR_AUTO_RAMP) AutoRampTick();
+    if (wp == TMR_SCROLL_ANIM) ScrollAnimTick();
+    if (wp == TMR_FAST) {
+        BadgeMaintain();                        // 任务栏贴片：位置/显隐/DPI/主题/设备名同步
+    }
+    if (wp == TMR_OLED) {
+        OledTick();                             // OLED 连续亮屏计时（1s 一跳；到点只记账）
+        OledIdleCheck();                        // 已记账且用户无操作 2 分钟 → 此刻才弹气泡
+    }
+    if (wp == TMR_HDR_POLL && RefreshHdrFlags(g_mons) && g_hwnd)
+        InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
+}
+
+void OnMsgUpdate(WPARAM wp){
+    wchar_t* tag = (wchar_t*)wp;
+    if (g_tray && tag) {
+        wchar_t info[256];
+        swprintf(info, 256, tr(S_UPDATEFMT), tag);
+        g_nid.uFlags |= NIF_INFO;
+        wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
+        wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+        g_nid.dwInfoFlags = NIIF_INFO;
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+        g_nid.uFlags &= ~NIF_INFO;
+    }
+    free(tag);
+}
+
+void OnMsgDisplayChange(HWND hwnd, UINT msg, WPARAM wp){
+    if (msg == WM_POWERBROADCAST &&
+        (wp == PBT_APMSUSPEND || wp == PBT_APMRESUMESUSPEND || wp == PBT_APMRESUMEAUTOMATIC)) {
+        OledReset();                   // OLED 提醒：睡眠/唤醒都按新的一段亮屏计
+        // 休眠唤醒：显示器常把亮度寄存器复位，延迟强制重放一次
+        KillTimer(g_msg, TMR_WAKE_REPLAY);
+        SetTimer(g_msg, TMR_WAKE_REPLAY, 700, nullptr);
+    }
+    g_dispChangeTick = GetTickCount();   // 模式切换窗口：暂停 gamma 写入避开 GDI 挂死
+    g_namesDone = false;
+    g_mons = Scan();
+    ApplyNames(g_mons);
+    MatchSavedSelection();
+    RestoreBrightness();
+    OverlayPrune();
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void OnMsgClose(){
+    if (g_screenOff) {                       // 退出时若仍处于熄屏：先点亮再退，避免屏幕留在黑屏状态
+        g_screenOff = false;
+        KillTimer(g_msg, TMR_SCREENOFF);
+        for (auto& dev : g_offDevs) SetMonitorPowerDDC(dev, 1);
+        if (g_offAll)
+            PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, (LPARAM)-1);
+        g_offDevs.clear();
+        g_offSaved.clear();
+    }
+    if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
+    KillTimer(g_msg, TMR_FAST);
+    BadgeDestroy();
+    RemoveTray();
+    PostQuitMessage(0);
+}
+
+LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
+    switch (msg) {
+    case WM_TRAY: {
+        UINT tmsg = (UINT)LOWORD(lp);
+        if (tmsg == WM_LBUTTONUP) TogglePanel();
+        else if (tmsg == WM_RBUTTONUP) ShowMenu();
+        return 0;
+    }
+
+    case WM_INPUT:                      // 托盘图标上滚轮：Raw Input 直达，不依赖 explorer 转发
+        return OnMsgRawInput(hwnd, lp);
+
+    case WM_HOTKEY:
+        if (wp == HK_UP) { Adjust(g_step); ShowOsd(); }
+        else if (wp == HK_DOWN) { Adjust(-g_step); ShowOsd(); }
+        else if (wp == HK_TOGGLE) TogglePanel();
+        return 0;
+
+    case WM_BADGEOPEN:                    // 双击任务栏贴片
+        BadgeInfoHide();
+        g_badgeHoverSince = 0;
+        ShowPanel();
+        return 0;
+
+    case WM_SHOW:
+        ShowPanel();
+        return 0;
+
+    case WM_NAMES:
+        ApplyNames(g_mons);
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_DIM: {
+        wchar_t* dev = (wchar_t*)wp;
+        if (dev) {
+            OverlayApply(dev, (int)lp);
+            free(dev);
+        }
+        return 0;
+    }
+
+    case WM_WLCAL:
+        OnMsgWlCal(wp);
+        return 0;
+
+    case WM_TIMER:
+        OnMsgTimer(hwnd, wp);
+        return 0;
+
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == SC_SCREENSAVE) {
+            OledReset();                   // OLED 提醒：屏保视为熄屏
+            LASTINPUTINFO li{};
+            li.cbSize = sizeof(li);
+            g_saverInputBase = GetLastInputInfo(&li) ? li.dwTime : 0;
+            g_saverTick = GetTickCount();
+            SetTimer(g_msg, TMR_SAVER, 1000, nullptr);  // 轮询输入以判定屏保退出
+            return 0;
+        }
+        break;
+
+    case WM_SETTINGCHANGE:
+        LoadTheme();
+        AddTray();
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_UPDATE:
+        OnMsgUpdate(wp);
+        return 0;
+
+    case NIN_BALLOONUSERCLICK:            // 更新气泡被点击 → 打开下载页（气泡里链接原本只是纯文本）
+        ShellExecuteW(nullptr, L"open", L"https://github.com/iosvcnm/lumen/releases/latest", nullptr, nullptr, SW_SHOWNOACTIVATE);
+        return 0;
+
+    case WM_DISPLAYCHANGE:
+    case WM_POWERBROADCAST:
+        OnMsgDisplayChange(hwnd, msg, wp);
+        return TRUE;
+
+    case WM_CLOSE:
+        OnMsgClose();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void RegisterClasses(){
+    WNDCLASSEXW c{};
+    c.cbSize = sizeof(c);
+    c.hInstance = g_inst;
+    c.lpfnWndProc = MsgProc;
+    c.lpszClassName = kMsgClass;
+    RegisterClassExW(&c);
+
+    // 广播转发窗口：message-only 收不到系统广播，用顶层隐藏窗口转发给 g_msg
+    WNDCLASSW bc{};
+    bc.lpfnWndProc = [](HWND h, UINT m, WPARAM wp, LPARAM lp) -> LRESULT {
+        if (m == WM_DISPLAYCHANGE || m == WM_POWERBROADCAST || m == WM_SETTINGCHANGE ||
+            (m == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_SCREENSAVE)) {
+            // message-only 窗口收不到广播：主题/DPI 变化也经这里转给主消息窗口。
+            // WM_SETTINGCHANGE 的 lParam 可能是系统地址空间里的字符串，转发时清空避免误读；
+            // WM_SYSCOMMAND 的 lParam 同理，屏保广播一律清零。
+            bool clearLp = (m == WM_SETTINGCHANGE || m == WM_SYSCOMMAND);
+            if (g_msg) PostMessageW(g_msg, m, wp, clearLp ? 0 : lp);
+            return 0;
+        }
+        return DefWindowProcW(h, m, wp, lp);
+    };
+    bc.hInstance = g_inst;
+    bc.lpszClassName = kBcastClass;
+    RegisterClassW(&bc);
+
+    c.lpfnWndProc = PanelProc;
+    c.lpszClassName = kPanelClass;
+    c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassExW(&c);
+
+    c.lpfnWndProc = BadgeProc;                  // 任务栏贴片：双击靠 CS_DBLCLKS 生成 WM_LBUTTONDBLCLK
+    c.lpszClassName = kBadgeClass;
+    c.hCursor = LoadCursorW(nullptr, IDC_HAND);
+    c.style = CS_DBLCLKS;
+    RegisterClassExW(&c);
+    c.style = 0;
+
+    c.lpfnWndProc = BadgeInfoProc;              // 悬停读数：无底框文字，鼠标穿透
+    c.lpszClassName = kBadgeInfoClass;
+    c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassExW(&c);
+
+    c.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+        if (m == WM_PAINT) { OnOsdPaint(h); return 0; }
+        if (m == WM_ERASEBKGND) return 1;
+        if (m == WM_TIMER) { ShowWindow(h, SW_HIDE); KillTimer(h, TMR_OSD_AUTOHIDE); return 0; }
+        if (m == WM_LBUTTONDOWN) {            // 拖动浮窗：按住即可挪位置，期间暂停 1.4s 自动隐藏
+            KillTimer(h, TMR_OSD_AUTOHIDE);
+            g_osdDrag = true;
+            g_osdAnchor = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+            SetCapture(h);
+            return 0;
+        }
+        if (m == WM_MOUSEMOVE && g_osdDrag) {
+            POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+            ClientToScreen(h, &pt);
+            SetWindowPos(h, nullptr, pt.x - g_osdAnchor.x, pt.y - g_osdAnchor.y, 0, 0,
+                         SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
+            return 0;
+        }
+        if (m == WM_LBUTTONUP && g_osdDrag) { // 释放：记录位置并恢复自动隐藏
+            g_osdDrag = false;
+            ReleaseCapture();
+            RECT rc;
+            GetWindowRect(h, &rc);
+            g_osdPos = { rc.left, rc.top };
+            RegPut(L"OsdX", (DWORD)rc.left);
+            RegPut(L"OsdY", (DWORD)rc.top);
+            SetTimer(h, TMR_OSD_AUTOHIDE, 1400, nullptr);
+            return 0;
+        }
+        if (m == WM_CAPTURECHANGED) { g_osdDrag = false; return 0; }
+        return DefWindowProcW(h, m, w, l);
+    };
+    c.lpszClassName = kOsdClass;
+    c.hCursor = LoadCursorW(nullptr, IDC_SIZEALL);   // 可拖动暗示
+    RegisterClassExW(&c);
+}
+
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+    g_inst = hInst;
+
+    typedef BOOL(WINAPI* PFN_CTX)(HANDLE);
+    auto setctx = (PFN_CTX)GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                                          "SetProcessDpiAwarenessContext");
+    if (setctx) setctx((HANDLE)-4);
+
+    HANDLE mtx = CreateMutexW(nullptr, TRUE, L"lumen.single.instance");
+    if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+        // 已有实例在跑：唤起它的面板后退出（再次双击 exe = 弹面板）
+        if (HWND prev = FindWindowW(kMsgClass, nullptr))
+            PostMessageW(prev, WM_SHOW, 0, 0);
+        return 0;
+    }
+
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
+                         RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE, nullptr);
+
+    GdiplusStartupInput gi;
+    ULONG_PTR tok = 0;
+    GdiplusStartup(&tok, &gi, nullptr);
+
+    LoadConfig();
+    LoadTheme();
+    RegisterClasses();
+
+    g_msg = CreateWindowExW(0, kMsgClass, L"", 0, 0, 0, 0, 0,
+                            HWND_MESSAGE, nullptr, hInst, nullptr);   // message-only：热键/托盘宿主
+    if (!g_msg) return 1;
+    CreateWindowExW(WS_EX_TOOLWINDOW, kBcastClass, L"", WS_POPUP, 0, 0, 0, 0,
+                    nullptr, nullptr, hInst, nullptr);   // 隐藏顶层：接收 WM_POWERBROADCAST / WM_DISPLAYCHANGE
+
+    AddTray();
+    RegisterHotkeys();
+    NotifyHotkeyFailures();
+    SetTimer(g_msg, TMR_AUTO, 60000, nullptr);
+    SetTimer(g_msg, TMR_HDR_POLL, 3000, nullptr);   // HDR 状态轮询
+    SetTimer(g_msg, TMR_OLED, 1000, nullptr);       // OLED 连续亮屏计时（1s 一跳）
+    g_mouseLL = SetWindowsHookExW(WH_MOUSE_LL, MouseLL, g_inst, 0);   // 托盘滚轮
+    g_winHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+                                nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+
+    WriterStart();
+    if (!g_gammaDim) ResetGammaAll();   // 归一遗留状态：上个实例被强杀时可能留下调暗的 ramp
+    if (g_gammaDim) {
+        // 预热每屏 DC：HDR 下 CreateDCW 可能长时间阻塞，放在主线程启动阶段做一次
+        std::vector<HMONITOR> hs;
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR h, HDC, LPRECT, LPARAM lp) {
+            ((std::vector<HMONITOR>*)lp)->push_back(h); return TRUE;
+        }, (LPARAM)&hs);
+        for (HMONITOR h : hs) {
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(h, (MONITORINFO*)&mi)) DcCached(mi.szDevice);
+        }
+    }
+    g_mons = Scan();
+    ApplyNames(g_mons);
+    RestoreBrightness();          // 重启后恢复每台屏的上次亮度
+    ApplyAutoBrightness();
+    BadgeApplyEnabled();          // 任务栏数值贴片（可选，默认关；跟任务栏显隐）
+    CloseHandle(CreateThread(nullptr, 0, CheckUpdateTh, nullptr, 0, nullptr));
+
+    // --show：启动后直接展开面板；--settings：直接进设置页；--diag：复制诊断信息后退出
+    if (wcsstr(GetCommandLineW(), L"--show")) PostMessageW(g_msg, WM_SHOW, 0, 0);
+    if (wcsstr(GetCommandLineW(), L"--settings")) {
+        g_wantSettings = true;
+        PostMessageW(g_msg, WM_SHOW, 0, 0);
+    }
+    if (wcsstr(GetCommandLineW(), L"--diag")) {
+        g_mons = Scan();
+        ApplyNames(g_mons);
+        CopyDiagnostics();
+        PostQuitMessage(0);
+    }
+
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0)) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+
+    // 退出清理限时看门狗：清理段若卡死（驱动/DDC/GDI），3 秒后强制终结。
+    // issue #1：v1.3.0 阻塞式 DDC 写入卡死 Writer，退出 join 永久等待 → 托盘已删、
+    // 无窗口无界面，只剩「空线程进程」残留。看门狗保证任何卡死路径都不会留下进程。
+    auto cleanupDone = std::make_shared<std::atomic<bool>>(false);
+    std::thread([cleanupDone]() {
+        for (int i = 0; i < 30 && !cleanupDone->load(); ++i) Sleep(100);
+        if (!cleanupDone->load()) TerminateProcess(GetCurrentProcess(), 0);
+    }).detach();
+
+    WriterStop();
+    RestoreRampsAll();       // 退出：把备份的原始 gamma LUT 写回
+    OverlayCloseAll();
+    UnregisterHotKey(g_msg, HK_UP);
+    UnregisterHotKey(g_msg, HK_DOWN);
+    if (g_mouseLL) UnhookWindowsHookEx(g_mouseLL);
+    UnregisterHotKey(g_msg, HK_TOGGLE);
+    RemoveTray();
+    if (g_winHook) UnhookWinEvent(g_winHook);
+    if (g_icon) DestroyIcon((HICON)g_icon);
+    GdiplusShutdown(tok);
+    CoUninitialize();
+    cleanupDone->store(true);
+    return 0;
+}
+

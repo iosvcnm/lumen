@@ -1,0 +1,306 @@
+// lumen config — 配置：注册表读写、快捷键注册、OLED 提醒
+#include "lumen.h"
+
+int RegGet(const wchar_t* name, int def){
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCfgKey, 0, nullptr, 0, KEY_READ, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return def;
+    DWORD v = def, sz = sizeof(v), t = 0;
+    RegQueryValueExW(k, name, nullptr, &t, (BYTE*)&v, &sz);
+    RegCloseKey(k);
+    return (int)v;
+}
+
+void RegPut(const wchar_t* name, int val){
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCfgKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return;
+    DWORD v = (DWORD)val;
+    RegSetValueExW(k, name, 0, REG_DWORD, (BYTE*)&v, sizeof(v));
+    RegCloseKey(k);
+}
+
+std::wstring RegGetStr(const wchar_t* name, const wchar_t* def){
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCfgKey, 0, nullptr, 0, KEY_READ, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return def;
+    wchar_t buf[512]{};
+    DWORD sz = sizeof(buf) - sizeof(wchar_t), t = 0;
+    std::wstring out = def;
+    if (RegQueryValueExW(k, name, nullptr, &t, (BYTE*)buf, &sz) == ERROR_SUCCESS && t == REG_SZ)
+        out = buf;
+    RegCloseKey(k);
+    return out;
+}
+
+void RegPutStr(const wchar_t* name, const std::wstring& val){
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCfgKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(k, name, 0, REG_SZ, (const BYTE*)val.c_str(),
+                   (DWORD)((val.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+}
+
+void LoadConfig(){
+    g_cfgAuto  = RegGet(L"AutoBrightness", 0);
+    g_cfgDelay = std::max(10, std::min(200, RegGet(L"DdcDelay", 25)));
+    g_cfgTheme = RegGet(L"ThemeMode", 0);
+    g_cfgStart = RegGet(L"Autostart", 0);
+    g_cfgStartH = std::max(0, std::min(23, RegGet(L"AutoStartH", 7)));
+    g_cfgEndH   = std::max(0, std::min(23, RegGet(L"AutoEndH", 19)));
+    g_dayPct    = std::max(0, std::min(100, RegGet(L"DayPct", 80)));
+    g_nightPct  = std::max(0, std::min(100, RegGet(L"NightPct", 20)));
+    if (g_cfgEndH <= g_cfgStartH) g_cfgEndH = std::min(23, g_cfgStartH + 1);
+    g_hkUpMod  = (UINT)RegGet(L"HotUpMod", MOD_CONTROL);
+    g_hkUpVk   = (UINT)RegGet(L"HotUpVk", VK_PRIOR);
+    g_hkDownMod = (UINT)RegGet(L"HotDownMod", MOD_CONTROL);
+    g_hkDownVk  = (UINT)RegGet(L"HotDownVk", VK_NEXT);
+    g_hkShowMod = (UINT)RegGet(L"HotShowMod", MOD_CONTROL | MOD_ALT);
+    g_hkShowVk  = (UINT)RegGet(L"HotShowVk", 'B');
+    g_cfgSel    = RegGetStr(L"SelMonitor", L"");
+    g_gammaDim = RegGet(L"GammaDim", 0);
+    g_wheelTray  = RegGet(L"WheelTray", 1) ? 1 : 0;
+    g_wheelPanel = RegGet(L"WheelPanel", 1) ? 1 : 0;
+    g_keyBright  = RegGet(L"KeyBright", 0) ? 1 : 0;
+    g_ddcOff     = RegGet(L"DdcScreenOff", 0) ? 1 : 0;
+    g_cfgBadge   = RegGet(L"TaskbarBadge", 0) ? 1 : 0;
+    g_setFold = RegGet(L"SetFold", 0) & 0x1F;  // 分组折叠状态：原有 bit0..3 含义不变，新增 bit4 亮度与显示
+    g_wlMax = RegGet(L"WlMax", 0);
+    { int oh = (int)RegGet(L"OledRemindH", 4);
+      g_oledH = (oh == 0 || (oh >= 1 && oh <= 12)) ? oh : 4; }
+    { int tx = RegGet(L"TrayX", -1), ty = RegGet(L"TrayY", -1);
+      if (tx >= 0 && ty >= 0) { g_iconPt = POINT{tx, ty}; g_iconHover = true; } }
+    g_osdPos.x = (int)RegGet(L"OsdX", (DWORD)-1);   // 屏幕坐标可为负（副屏在主屏左侧），-1 = 未拖过
+    g_osdPos.y = (int)RegGet(L"OsdY", (DWORD)-1);
+    if (g_osdPos.x < 0 || g_osdPos.y < 0) { g_osdPos.x = -1; g_osdPos.y = -1; }
+    g_movedPos.x = (int)RegGet(L"PanelX", (DWORD)-1);   // 面板记忆位置：拖动结束持久化，打开时越出工作区则收回
+    g_movedPos.y = (int)RegGet(L"PanelY", (DWORD)-1);
+    if (g_movedPos.x < 0 || g_movedPos.y < 0) { g_movedPos.x = -1; g_movedPos.y = -1; }
+    g_moved = (g_movedPos.x >= 0 && g_movedPos.y >= 0);
+    int st = RegGet(L"Step", 5);
+    g_step = (st == 1 || st == 2 || st == 5 || st == 10) ? st : 5;
+    g_fontPct = RegGet(L"FontPct", 100);
+    if (g_fontPct < 90 || g_fontPct > 110 || g_fontPct % 10) g_fontPct = 100;   // 90–110%，120% 会标签压数值
+    g_fontScale = g_fontPct / 100.0f;
+    ApplyLang();
+}
+
+std::wstring KeyName(UINT vk){
+    UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    LONG l = (LONG)(sc << 16);
+    if (vk == VK_PRIOR || vk == VK_NEXT || vk == VK_UP || vk == VK_DOWN ||
+        vk == VK_HOME || vk == VK_END || vk == VK_INSERT || vk == VK_DELETE)
+        l |= (1 << 24);
+    wchar_t buf[64]{};
+    if (GetKeyNameTextW(l, buf, 64) > 0) return buf;
+    swprintf(buf, 64, L"VK%u", vk);
+    return buf;
+}
+
+std::wstring ModName(UINT m){
+    std::wstring s;
+    if (m & MOD_CONTROL) s += L"Ctrl+";
+    if (m & MOD_ALT)     s += L"Alt+";
+    if (m & MOD_SHIFT)   s += L"Shift+";
+    return s;
+}
+
+std::wstring HotkeyText(UINT mod, UINT vk){ return ModName(mod) + KeyName(vk); }
+
+void UnbindHotkey(int slot){
+    TouchPageCache();
+    if (!g_msg) return;
+    UINT* pVk = (slot == 1) ? &g_hkUpVk  : (slot == 2) ? &g_hkDownVk  : &g_hkShowVk;
+    int id = (slot == 1) ? HK_UP : (slot == 2) ? HK_DOWN : HK_TOGGLE;
+    const wchar_t* base = (slot == 1) ? L"HotUp" : (slot == 2) ? L"HotDown" : L"HotShow";
+    UnregisterHotKey(g_msg, id);
+    *pVk = 0;
+    RegPut((std::wstring(base) + L"Vk").c_str(), 0);
+    g_hkMsg = 0;
+}
+
+void ApplyHotkey(int slot, UINT mod, UINT vk){
+    TouchPageCache();                        // 快捷键 pill 文本变化
+    if (!g_msg) return;
+    UINT* pMod = (slot == 1) ? &g_hkUpMod : (slot == 2) ? &g_hkDownMod : &g_hkShowMod;
+    UINT* pVk  = (slot == 1) ? &g_hkUpVk  : (slot == 2) ? &g_hkDownVk  : &g_hkShowVk;
+    int id = (slot == 1) ? HK_UP : (slot == 2) ? HK_DOWN : HK_TOGGLE;
+    const wchar_t* base = (slot == 1) ? L"HotUp" : (slot == 2) ? L"HotDown" : L"HotShow";
+    UINT oldMod = *pMod, oldVk = *pVk;
+
+    UnregisterHotKey(g_msg, id);
+    if (vk == 0) { *pVk = 0; RegPut((std::wstring(base) + L"Vk").c_str(), 0); g_hkMsg = 0; return; }
+    if (RegisterHotKey(g_msg, id, mod, vk)) {
+        *pMod = mod; *pVk = vk;
+        RegPut((std::wstring(base) + L"Mod").c_str(), (int)mod);
+        RegPut((std::wstring(base) + L"Vk").c_str(), (int)vk);
+        g_hkMsg = 0;
+    } else {
+        RegisterHotKey(g_msg, id, oldMod, oldVk);
+        g_hkMsg = 1;
+    }
+}
+
+void RegisterHotkeys(){
+    // Vk=0 = 用户主动取消绑定，不注册也不报占用
+    if (g_hkUpVk   && !RegisterHotKey(g_msg, HK_UP,     g_hkUpMod,   g_hkUpVk))   g_hkFail |= 1;
+    if (g_hkDownVk && !RegisterHotKey(g_msg, HK_DOWN,   g_hkDownMod, g_hkDownVk)) g_hkFail |= 2;
+    if (g_hkShowVk && !RegisterHotKey(g_msg, HK_TOGGLE, g_hkShowMod, g_hkShowVk)) g_hkFail |= 4;
+}
+
+void NotifyHotkeyFailures(){
+    if (!g_hkFail || !g_tray) return;
+    std::wstring t;
+    wchar_t b[192];
+    if ((g_hkFail & 1) && g_hkUpVk)   { swprintf(b, 192, tr(S_OCCUPFMT), tr(S_UP), HotkeyText(g_hkUpMod, g_hkUpVk).c_str());   t += b; t += L"\n"; }
+    if ((g_hkFail & 2) && g_hkDownVk) { swprintf(b, 192, tr(S_OCCUPFMT), tr(S_DOWN), HotkeyText(g_hkDownMod, g_hkDownVk).c_str()); t += b; t += L"\n"; }
+    if ((g_hkFail & 4) && g_hkShowVk) { swprintf(b, 192, tr(S_OCCUPFMT), tr(S_SHOWPILL), HotkeyText(g_hkShowMod, g_hkShowVk).c_str()); t += b; }
+    while (!t.empty() && t.back() == L'\n') t.pop_back();
+    g_nid.uFlags |= NIF_INFO;
+    wcsncpy(g_nid.szInfo, t.c_str(), 255);  g_nid.szInfo[255] = 0;
+    wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+    g_nid.dwInfoFlags = NIIF_WARNING;
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    g_nid.uFlags &= ~NIF_INFO;      // 还原标志：之后的 NIM_MODIFY 不再携带气泡
+    g_hkFail = 0;
+}
+
+void OledReset(){ g_oledSec = 0; g_oledNotified = false; g_oledPending = false; }
+
+// OLED 提醒的投递时机：亮屏满间隔只「记账」（g_oledPending），气泡等用户无操作
+// 2 分钟且屏幕仍亮时才弹——正在使用时提醒是打扰，人也腾不出手去熄屏；
+// 无操作 = GetLastInputInfo 距上次输入超过 OLED_IDLE_GRACE_MS。
+// 已知边界：挂机看视频（无键鼠输入但内容非静止）也会被视为无操作弹出。
+#define OLED_IDLE_GRACE_MS 120000u   // 无操作判定的宽限期（2 分钟）
+
+void OledTick(){
+    if (!g_oledH || g_screenOff || !g_tray) return;
+    if (g_oledNotified || g_oledPending) return;
+#ifdef LUMEN_OLED_TEST
+    DWORD limit = 20;                // 测试构建：20 tick（20s）即到点
+#else
+    DWORD limit = (DWORD)g_oledH * 3600u;
+#endif
+    if (g_oledSec < 0xFFFFFFFFu) ++g_oledSec;
+    if (g_oledSec < limit) return;
+    g_oledPending = true;            // 到点只记账，投递交给 OledIdleCheck
+}
+
+void OledIdleCheck(){
+    if (!g_oledPending || g_screenOff || !g_tray) return;
+    LASTINPUTINFO li{};
+    li.cbSize = sizeof(li);
+    if (!GetLastInputInfo(&li)) return;
+#ifdef LUMEN_OLED_TEST
+    const DWORD grace = 10000;       // 测试构建：无操作 10s 即投递
+#else
+    const DWORD grace = OLED_IDLE_GRACE_MS;
+#endif
+    if (GetTickCount() - li.dwTime < grace) return;
+    g_oledPending = false;
+    g_oledNotified = true;
+    wchar_t body[192];
+    swprintf(body, 192, tr(S_OLEDMSG), g_oledH);
+    g_nid.uFlags |= NIF_INFO;
+    wcsncpy(g_nid.szInfo, body, 255);  g_nid.szInfo[255] = 0;
+    wcsncpy(g_nid.szInfoTitle, tr(S_OLEDREST), 63); g_nid.szInfoTitle[63] = 0;
+    g_nid.dwInfoFlags = NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    g_nid.uFlags &= ~NIF_INFO;
+}
+
+void QueueHotkey(int slot, UINT mod, UINT vk){
+    g_pendSlot = slot;
+    g_pendMod = mod;
+    g_pendVk = vk;
+    if (g_hwnd) SetTimer(g_hwnd, TMR_PEND_HOTKEY, 220, nullptr);
+}
+
+bool HotkeyValid(UINT mod, UINT vk){
+    if (vk == VK_ESCAPE) return false;
+    return (mod & (MOD_CONTROL | MOD_ALT)) != 0;
+}
+
+void StopCapture(){
+    TouchPageCache();                        // 录制 pill 文本变化
+    g_capSlot = 0;
+    if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+LRESULT CALLBACK LowLevelKey(int code, WPARAM wp, LPARAM lp){
+    if (code == HC_ACTION && g_capSlot) {
+        auto* k = (KBDLLHOOKSTRUCT*)lp;
+        UINT vk = k->vkCode;
+        bool down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+        bool isCtrl = (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL);
+        bool isAlt  = (vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU);
+        bool isSh   = (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT);
+        bool isWin  = (vk == VK_LWIN || vk == VK_RWIN);
+
+        if (isCtrl || isAlt || isSh || isWin) {
+            if (down) {
+                if (isCtrl) g_hookMod |= MOD_CONTROL;
+                if (isAlt)  g_hookMod |= MOD_ALT;
+                if (isSh)   g_hookMod |= MOD_SHIFT;
+                if (isWin)  g_hookMod |= MOD_WIN;
+            } else {
+                if (isCtrl) g_hookMod &= ~MOD_CONTROL;
+                if (isAlt)  g_hookMod &= ~MOD_ALT;
+                if (isSh)   g_hookMod &= ~MOD_SHIFT;
+                if (isWin)  g_hookMod &= ~MOD_WIN;
+            }
+        } else if (down) {
+            if (vk == VK_ESCAPE) {
+                int slot = g_capSlot;
+                StopCapture();
+                UnbindHotkey(slot);      // issue #9：Esc 解除绑定，释放系统热键占用
+            } else if (HotkeyValid(g_hookMod, vk)) {
+                int slot = g_capSlot;
+                UINT mod = g_hookMod;
+                StopCapture();
+                QueueHotkey(slot, mod, vk);
+                if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            } else if (g_hwnd) {
+                g_hkMsg = 2;
+                SetTimer(g_hwnd, TMR_HK_MSG, 2200, nullptr);
+                InvalidateRect(g_hwnd, nullptr, FALSE);
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void StartCapture(int slot){
+    TouchPageCache();
+    g_capSlot = slot;
+    g_hkMsg = 0;
+    g_hookMod = 0;
+    // 无条件重装钩子：LL 钩子被系统静默摘除后（回调超时的经典行为，UI 线程忙时发生），
+    // 旧句柄还在、回调却永不再触发，"if (!g_kbHook)" 会一直复用死钩子——
+    // 表现为录制只剩面板 WM_KEYDOWN 兜底路径，Alt 组合（WM_SYSKEYDOWN）录不进。
+    if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
+    g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKey, g_inst, 0);
+    g_hookDead = (g_kbHook == nullptr);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void ApplyAutostart(bool on){
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return;
+    if (on) {
+        wchar_t path[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring cmd = L"\"" + std::wstring(path) + L"\"";
+        RegSetValueExW(k, L"lumen", 0, REG_SZ, (BYTE*)cmd.c_str(),
+                       (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        RegDeleteValueW(k, L"lumen");
+    }
+    RegCloseKey(k);
+}
+

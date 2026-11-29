@@ -12,7 +12,7 @@ windres "%ROOT%lumen.rc" -O coff -o "%ROOT%lumen_res.o"
 if errorlevel 1 exit /b 1
 
 g++ -std=c++17 -O2 -municode -mwindows -Wall -Wextra ^
-  -o "%ROOT%lumen.exe" "%ROOT%src\lumen.cpp" "%ROOT%lumen_res.o" ^
+  -o "%ROOT%lumen.exe" "%ROOT%src\*.cpp" "%ROOT%lumen_res.o" ^
   -lgdiplus -ldxva2 -lshell32 -luser32 -lgdi32 -ladvapi32 ^
   -lwbemuuid -lole32 -loleaut32 -luuid -lwinhttp -lws2_32 ^
   -static -static-libgcc -static-libstdc++ -s

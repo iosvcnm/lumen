@@ -1,66 +1,10 @@
 // 开发辅助：设置页滚动后点击回归 + 通用「点击即截图」驱动
 //   sclick seq <shot1.bmp> <shot2.bmp>   进设置页 → 滚 3 档 → 截图 → 点滚动后应命中的开关 → 截图 → 读 WheelTray
 //   sclick click <x> <y> [shot.bmp]      面板物理坐标假点击（PostMessage，不抢焦点），可选截图
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <stdio.h>
-#include <stdlib.h>
-
-static void Click(HWND h, int x, int y) {
-    LPARAM lp = MAKELPARAM(x, y);
-    PostMessageW(h, WM_MOUSEMOVE, 0, lp);
-    PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lp);
-    PostMessageW(h, WM_LBUTTONUP, 0, lp);
-}
-
-static void Wheel(HWND h, int delta) {
-    PostMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, (short)delta), 0);
-}
+#include "common.h"
 
 static void Shot(HWND h, const wchar_t* out) {
-    RECT rc; GetWindowRect(h, &rc);
-    int w = rc.right - rc.left, ht = rc.bottom - rc.top;
-    HDC screen = GetDC(nullptr);
-    HDC mem = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateCompatibleBitmap(screen, w, ht);
-    HGDIOBJ old = SelectObject(mem, bmp);
-    BitBlt(mem, 0, 0, w, ht, screen, rc.left, rc.top, SRCCOPY | CAPTUREBLT);
-    SelectObject(mem, old);
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = ht;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    DWORD size = (DWORD)w * 4 * ht;
-    BYTE* bits = (BYTE*)malloc(size);
-    GetDIBits(mem, bmp, 0, ht, bits, &bi, DIB_RGB_COLORS);
-    BITMAPFILEHEADER fh{};
-    fh.bfType = 0x4D42;
-    fh.bfOffBits = sizeof(fh) + sizeof(BITMAPINFOHEADER);
-    fh.bfSize = fh.bfOffBits + size;
-    FILE* f = _wfopen(out, L"wb");
-    if (f) {
-        fwrite(&fh, sizeof(fh), 1, f);
-        fwrite(&bi.bmiHeader, sizeof(BITMAPINFOHEADER), 1, f);
-        fwrite(bits, size, 1, f);
-        fclose(f);
-        wprintf(L"shot %ls %dx%d\n", out, w, ht);
-    }
-    free(bits);
-    DeleteObject(bmp);
-    DeleteDC(mem);
-    ReleaseDC(nullptr, screen);
-}
-
-static int RegRead(const wchar_t* name) {
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\lumen", 0, KEY_READ, &k) != ERROR_SUCCESS) return -1;
-    DWORD v = 0, n = sizeof(DWORD), t = REG_DWORD;
-    LONG r = RegQueryValueExW(k, name, nullptr, &t, (BYTE*)&v, &n);
-    RegCloseKey(k);
-    return r == ERROR_SUCCESS ? (int)v : -1;
+    SnapWnd(h, out);
 }
 
 int wmain(int argc, wchar_t** argv) {

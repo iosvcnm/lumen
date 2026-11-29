@@ -9,3 +9,4 @@ tools/*.exe
 
 # 临时补丁脚本
 _patch*.py
+*.bak

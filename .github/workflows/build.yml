@@ -1,0 +1,39 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MinGW-w64 (MSYS2)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: mingw64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+
+      - name: Build lumen.exe（与 build.bat 同步骤）
+        shell: msys2 {0}
+        run: |
+          g++ -std=c++17 -O2 -municode -o tools/makeicon.exe tools/makeicon.cpp -lgdiplus -lole32 -luuid -static-libgcc -static-libstdc++ -s
+          ./tools/makeicon.exe lumen.ico
+          windres lumen.rc -O coff -o lumen_res.o
+          g++ -std=c++17 -O2 -municode -mwindows -Wall -Wextra \
+            -o lumen.exe src/*.cpp lumen_res.o \
+            -lgdiplus -ldxva2 -lshell32 -luser32 -lgdi32 -ladvapi32 \
+            -lwbemuuid -lole32 -loleaut32 -luuid -lwinhttp -lws2_32 \
+            -static -static-libgcc -static-libstdc++ -s
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen
+          path: lumen.exe

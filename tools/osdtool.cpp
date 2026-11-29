@@ -6,10 +6,9 @@
 //   osdtool recheck <itemX> <itemY>
 //                              再弹一次 OSD，输出矩形（应为拖动后的记忆位置）
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include "common.h"
 
+// 真实点击（SendInput，与 common.h 的假点击不同）：托盘菜单需要真实焦点
 static void Click(int x, int y, bool right) {
     SetCursorPos(x, y);
     Sleep(120);
@@ -20,24 +19,7 @@ static void Click(int x, int y, bool right) {
 }
 
 static void Shot(const wchar_t* path, int x, int y, int w, int h) {
-    HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateCompatibleBitmap(screen, w, h);
-    HGDIOBJ old = SelectObject(mem, bmp);
-    BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
-    SelectObject(mem, old);
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = h;
-    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-    DWORD size = (DWORD)w * 4 * h;
-    BYTE* bits = (BYTE*)malloc(size);
-    GetDIBits(mem, bmp, 0, h, bits, &bi, DIB_RGB_COLORS);
-    BITMAPFILEHEADER fh{};
-    fh.bfType = 0x4D42; fh.bfOffBits = sizeof(fh) + sizeof(BITMAPINFOHEADER); fh.bfSize = fh.bfOffBits + size;
-    FILE* f = _wfopen(path, L"wb");
-    if (f) { fwrite(&fh, sizeof(fh), 1, f); fwrite(&bi.bmiHeader, sizeof(bi.bmiHeader), 1, f); fwrite(bits, size, 1, f); fclose(f); }
-    free(bits);
-    DeleteObject(bmp); DeleteDC(mem); ReleaseDC(nullptr, screen);
+    SnapRect(path, x, y, w, h);
     wprintf(L"%ls %dx%d at %d,%d\n", path, w, h, x, y);
 }
 
