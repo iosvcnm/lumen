@@ -295,7 +295,7 @@ static const float DIAL_SWEEP_DEG  = 270.f;   // C 弧跨度（底部开口 90°
 static const float TRACK_W         = 14.f;    // 弧轨宽度
 static const float DOT_RING_R      = 78.f;    // 内圈刻度点阵半径（轨道内侧）
 static const float DOT_R_FLAT      = 2.6f;    // 刻度点半径
-static const float FLAT_KNOB_R     = 64.f;    // 中心旋钮半径
+static const float FLAT_KNOB_R     = 64.f;    // 中心旋钮圆盘半径
 static const float HANDLE_R        = 8.5f;    // 进度弧端点手柄半径
 static const int   DIAL_N          = 30;      // 刻度点数（28~30，避免过密）
 static const int AUTO_RAMP_TICKS = 25;
@@ -523,7 +523,10 @@ void DrawPower(Graphics& g, float cx, float cy, float r, Color c);
 void DrawTracked(Graphics& g, const wchar_t* s, Font& f, Brush& b, float cx, float y, float track);
 void AddSquirclePath(GraphicsPath& p, RectF r, float radius);
 void DrawNeumorphicShadow(Graphics& g, RectF base, float radius, float dx, float dy, float spread, Color color, int steps = 10, float core = 0.35f);
+void DrawInnerShadowClip(Graphics& g, GraphicsPath& path, float dx, float dy, float width, Color color, int steps = 6);
+Color MixC(Color a, Color b, float t);
 void DrawFlatDial(Graphics& g);
+void DrawNeuConvex(Graphics& g, RectF r, float radius, Color fillA, Color fillB, float dx, float dy, float spread, bool pressed);
 void DrawFlatCircle(Graphics& g, float cx, float cy, float r, bool hot, bool pressed);
 void DrawPanelStatic(Graphics& g, int W, int H);
 void DrawPanelDynamic(Graphics& g, int W, int H);
