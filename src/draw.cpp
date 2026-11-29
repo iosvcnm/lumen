@@ -209,229 +209,40 @@ Color MixC(Color a, Color b, float t){
                  (BYTE)(a.GetB() + (b.GetB() - a.GetB()) * t));
 }
 
-void EnsureGlowSprite(){
-    if (g_glowBmp && g_glowDark == g_dark) return;
-    delete g_glowBmp;
-    const int S = 64;
-    g_glowBmp = new Bitmap(S, S, PixelFormat32bppPARGB);
-    Graphics gg(g_glowBmp);
-    gg.SetSmoothingMode(SmoothingModeAntiAlias);
-    GraphicsPath gp;
-    gp.AddEllipse(0.f, 0.f, (float)S, (float)S);
-    PathGradientBrush pgb(&gp);
-    pgb.SetCenterColor(g_neu.dotGlow);
-    Color t(0, g_neu.dotGlow.GetR(), g_neu.dotGlow.GetG(), g_neu.dotGlow.GetB());
-    int n = 1;
-    pgb.SetSurroundColors(&t, &n);
-    pgb.SetFocusScales(0.25f, 0.25f);
-    gg.FillPath(&pgb, &gp);
-    g_glowDark = g_dark;
-}
-
-void DrawSquircleHousing(Graphics& g, RectF r, float radius){
-    // 投影偏移/扩散加大约 18%，让底座与面板背景拉开层级
-    DrawNeumorphicShadow(g, r, radius, 7.f, 10.f, 18.f, g_neu.shadow, 12);
-    // 唇边倒角：外扩 3.5px 的一圈，左上提亮、右下压暗，形成可见厚度
-    RectF lip(r.X - 3.5f, r.Y - 3.5f, r.Width + 7.f, r.Height + 7.f);
-    GraphicsPath lp;
-    AddSquirclePath(lp, lip, radius + 3.5f);
-    LinearGradientBrush lb(PointF(lip.X, lip.Y), PointF(lip.GetRight(), lip.GetBottom()),
-                           MixC(g_neu.bgBase, g_neu.highlight, g_dark ? 0.50f : 0.90f),
-                           MixC(g_neu.bgBase, g_neu.shadow, g_dark ? 0.55f : 0.40f));
-    g.FillPath(&lb, &lp);
-    GraphicsPath p;
-    AddSquirclePath(p, r, radius);
-    LinearGradientBrush body(PointF(r.X, r.Y), PointF(r.GetRight(), r.GetBottom()),
-                             MixC(g_neu.bgBase, g_neu.highlight, g_dark ? 0.55f : 0.65f),
-                             MixC(g_neu.bgBase, g_neu.shadow, 0.30f));
-    g.FillPath(&body, &p);
-    Color cs[3] = { g_neu.highlight, Color(0, 0, 0, 0), g_neu.shadow };
-    REAL pos[3] = { 0.f, 0.45f, 1.f };
-    LinearGradientBrush edge(PointF(r.X, r.Y), PointF(r.GetRight(), r.GetBottom()),
-                             g_neu.highlight, g_neu.shadow);
-    edge.SetInterpolationColors(cs, pos, 3);
-    Pen ep(&edge, 1.6f);
-    g.DrawPath(&ep, &p);
-}
-
-void DrawRecessedTrackWell(Graphics& g){
-    GraphicsPath ring;
-    ring.AddEllipse(KNOB_CX - WELL_OUTER, KNOB_CY - WELL_OUTER, WELL_OUTER * 2, WELL_OUTER * 2);
-    ring.AddEllipse(KNOB_CX - WELL_INNER, KNOB_CY - WELL_INNER, WELL_INNER * 2, WELL_INNER * 2);
-    ring.SetFillMode(FillModeAlternate);
-    SolidBrush w(g_neu.trackWell);
-    g.FillPath(&w, &ring);
-    DrawInnerShadowClip(g, ring, 1.4f, 1.8f, 8.f, g_neu.shadow, 5);
-    DrawInnerShadowClip(g, ring, -1.0f, -1.4f, 5.f, g_neu.highlight, 4);
-}
-
-Bitmap* LoadPngFromResource(HINSTANCE hInst, int resId){
-    HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(resId), RT_RCDATA);
-    if (!hRes) return nullptr;
-    DWORD size = SizeofResource(hInst, hRes);
-    HGLOBAL hMem = LoadResource(hInst, hRes);
-    if (!hMem) return nullptr;
-    void* pData = LockResource(hMem);
-    if (!pData) return nullptr;
-    HGLOBAL hCopy = GlobalAlloc(GMEM_MOVEABLE, size);
-    if (!hCopy) return nullptr;
-    void* pCopy = GlobalLock(hCopy);
-    if (!pCopy) { GlobalFree(hCopy); return nullptr; }
-    memcpy(pCopy, pData, size);
-    GlobalUnlock(hCopy);
-    IStream* pStream = nullptr;
-    if (FAILED(CreateStreamOnHGlobal(hCopy, TRUE, &pStream))) { GlobalFree(hCopy); return nullptr; }
-    Bitmap* bmp = Bitmap::FromStream(pStream);
-    pStream->Release();
-    if (bmp && bmp->GetLastStatus() != Ok) { delete bmp; return nullptr; }
-    return bmp;
-}
-
-void DrawDialBase(Graphics& g){
-    if (!g_dialBmp || g_dialBmpDark != g_dark) {
-        delete g_dialBmp;
-        g_dialBmp = LoadPngFromResource(GetModuleHandleW(nullptr),
-                                        g_dark ? IDR_DIAL_DARK : IDR_DIAL_LIGHT);
-        g_dialBmpDark = g_dark;
-    }
-    if (!g_dialBmp) {
-        RectF housing(KNOB_CX - NEU_HOUSING_R, KNOB_CY - NEU_HOUSING_R,
-                      NEU_HOUSING_R * 2, NEU_HOUSING_R * 2);
-        DrawSquircleHousing(g, housing, NEU_HOUSING_RAD);
-        DrawRecessedTrackWell(g);
-        DrawPhysicalKnob(g);
-        return;
-    }
-    InterpolationMode im = g.GetInterpolationMode();
-    PixelOffsetMode  pm = g.GetPixelOffsetMode();
-    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-    // 深色：先在外唇边外侧烘焙 12px 右下深投影（必须在底图之前，否则会盖住底座）
-    if (g_dark) {
-        float hs = DIAL_CANVAS * 0.41f;          // 实际外唇边半边长 = dialRect 宽高的 82%/2
-        float hr = DIAL_CANVAS * 0.82f * 0.22f;  // 圆角半径 ≈ 边长 22%
-        RectF lipRect(KNOB_CX - hs, KNOB_CY - hs, hs * 2, hs * 2);
-        DrawNeumorphicShadow(g, lipRect, hr, 4.f, 6.f, 12.f,
-                             Color(0xAA, 0x04, 0x07, 0x0C), 9, 1.0f);
-    }
-    g.DrawImage(g_dialBmp, RectF(KNOB_CX - DIAL_CANVAS * 0.5f, KNOB_CY - DIAL_CANVAS * 0.5f,
-                                 DIAL_CANVAS, DIAL_CANVAS));
-    if (g_dark) {
-        // 内侧 2.5px 135° 高光斜坡：左上冷灰蓝 → 右下全透明，贴合底图实际 Squircle 外唇边
-        float hs = DIAL_CANVAS * 0.41f;
-        float hr = DIAL_CANVAS * 0.82f * 0.22f;
-        GraphicsPath lip;
-        AddSquirclePath(lip, RectF(KNOB_CX - hs, KNOB_CY - hs, hs * 2, hs * 2), hr);
-        LinearGradientBrush lg(PointF(KNOB_CX - hs, KNOB_CY - hs),
-                               PointF(KNOB_CX + hs, KNOB_CY + hs),
-                               Color(0x55, 0x5E, 0x7A, 0x9E), Color(0, 0, 0, 0));
-        Pen lp(&lg, 2.5f);
-        g.DrawPath(&lp, &lip);
-    }
-    g.SetInterpolationMode(im);
-    g.SetPixelOffsetMode(pm);
-}
-
-void DrawDialHoles(Graphics& g){
-    const int N = DIAL_N;
-    for (int i = 0; i < N; ++i) {
-        double t = 210.0 + 300.0 * i / (N - 1);
-        double a = (t - 90.0) * PI / 180.0;
-        float x = KNOB_CX + DIAL_DOT_R * (float)cos(a);
-        float y = KNOB_CY + DIAL_DOT_R * (float)sin(a);
-        const float r = DOT_BASE_R * 0.72f;   // 未激活孔略小于激活点
-        SolidBrush hole(g_neu.dotOff);
-        g.FillEllipse(&hole, x - r, y - r, r * 2, r * 2);
-        // 底缘微高光：低 Alpha 细弧，只交代"凹坑"，不形成白色杂点
-        Pen hi(Color((BYTE)(g_dark ? 34 : 62), 255, 255, 255), 0.7f);
-        g.DrawArc(&hi, x - r + 0.4f, y - r + 0.4f, (r - 0.4f) * 2, (r - 0.4f) * 2, 25, 130);
-    }
-}
-
-void DrawPhysicalKnob(Graphics& g){
-    RectF skirt(KNOB_CX - KNOB_SKIRT_R, KNOB_CY - KNOB_SKIRT_R,
-                KNOB_SKIRT_R * 2, KNOB_SKIRT_R * 2);
-    DrawNeumorphicShadow(g, skirt, KNOB_SKIRT_R, 3.f, 5.f, 9.f, g_neu.shadow, 8);
-
-    // 裙边：比顶盖深一档，形成台阶
-    SolidBrush sk(MixC(g_neu.bgBase, g_neu.shadow, 0.30f));
-    g.FillEllipse(&sk, skirt.X, skirt.Y, skirt.Width, skirt.Height);
-    // 裙边高光：整圈均匀低 Alpha 双层柔环，圆周上没有任何起止角
-    Pen skHi(Color((BYTE)(g_dark ? 40 : 86), 255, 255, 255), 1.4f);
-    g.DrawEllipse(&skHi, skirt.X + 1.0f, skirt.Y + 1.0f, skirt.Width - 2.0f, skirt.Height - 2.0f);
-    Pen skHi2(Color((BYTE)(g_dark ? 22 : 44), 255, 255, 255), 1.6f);
-    g.DrawEllipse(&skHi2, skirt.X + 2.2f, skirt.Y + 2.2f, skirt.Width - 4.4f, skirt.Height - 4.4f);
-
-    // 顶盖接触阴影：向下偏移的软影，制造"盖在裙边上"的高度
+void DrawFlatDial(Graphics& g){
+    // Phase 2 平面化旋钮：开放式 C 型弧轨（底部开口 90°）+ 内圈刻度点阵 + 简洁中心旋钮。
+    // 角度约定与 TrackHit/DragTo 同源：屏幕角 a = 135° 起顺时针扫 270°，0% 在左下、100% 在右下。
+    // （原 3D 底座 PNG、方形凹槽外框、多层浮雕与雕刻图标已整体移除。）
     {
-        SolidBrush cs(Color((BYTE)(g_dark ? 90 : 55), g_neu.shadow.GetR(),
-                            g_neu.shadow.GetG(), g_neu.shadow.GetB()));
-        g.FillEllipse(&cs, KNOB_CX - KNOB_CAP_R - 1.f, KNOB_CY - KNOB_CAP_R + 3.5f,
-                      (KNOB_CAP_R + 1.f) * 2, (KNOB_CAP_R + 1.f) * 2);
+        Pen trk(g_dark ? Color(255, 0x11, 0x18, 0x22) : Color(255, 0xE4, 0xEA, 0xF2), TRACK_W);
+        trk.SetStartCap(LineCapRound);
+        trk.SetEndCap(LineCapRound);
+        g.DrawArc(&trk, KNOB_CX - TRACK_R, KNOB_CY - TRACK_R, TRACK_R * 2, TRACK_R * 2,
+                  DIAL_START_DEG, DIAL_SWEEP_DEG);
     }
-
-    RectF cap(KNOB_CX - KNOB_CAP_R, KNOB_CY - KNOB_CAP_R, KNOB_CAP_R * 2, KNOB_CAP_R * 2);
-    // 顶盖高光主体由填充渐变承担（连续、无端点）：左上接近纯白，右下压深一档
-    LinearGradientBrush cg(PointF(cap.X, cap.Y), PointF(cap.GetRight(), cap.GetBottom()),
-                           MixC(g_neu.bgBase, g_neu.highlight, g_dark ? 0.60f : 0.95f),
-                           MixC(g_neu.bgBase, g_neu.shadow, g_dark ? 0.34f : 0.26f));
-    g.FillEllipse(&cg, cap.X, cap.Y, cap.Width, cap.Height);
-
-    // 顶缘光：整圈均匀低 Alpha 多层柔环（沿圆周没有起止角，物理上不可能出现硬截断），
-    // 由内到外逐层递减 ≈ 1.5px 径向羽化。
     {
-        struct { float inset; BYTE aL, aD; float w; } rings[] = {
-            { 1.2f, 120, 55, 1.0f }, { 2.1f, 78, 36, 1.2f },
-            { 3.1f, 46, 22, 1.4f }, { 4.2f, 24, 12, 1.6f },
-        };
-        for (auto& rg : rings) {
-            Pen p(Color((BYTE)(g_dark ? rg.aD : rg.aL), 255, 255, 255), rg.w);
-            g.DrawEllipse(&p, cap.X + rg.inset, cap.Y + rg.inset,
-                          cap.Width - rg.inset * 2, cap.Height - rg.inset * 2);
+        SolidBrush dot(g_neu.dotOff);
+        for (int i = 0; i < DIAL_N; ++i) {
+            double a = (DIAL_START_DEG + DIAL_SWEEP_DEG * i / (DIAL_N - 1)) * PI / 180.0;
+            float x = KNOB_CX + DOT_RING_R * (float)cos(a);
+            float y = KNOB_CY + DOT_RING_R * (float)sin(a);
+            g.FillEllipse(&dot, x - DOT_R_FLAT, y - DOT_R_FLAT, DOT_R_FLAT * 2, DOT_R_FLAT * 2);
         }
-        // 右下暗影仍用渐变（起点 Alpha 0，天然不可见）
-        RectF rim(cap.X + 0.9f, cap.Y + 0.9f, cap.Width - 1.8f, cap.Height - 1.8f);
-        LinearGradientBrush shG(PointF(cap.X, cap.Y), PointF(cap.GetRight(), cap.GetBottom()),
-                                Color(0, g_neu.shadow.GetR(), g_neu.shadow.GetG(), g_neu.shadow.GetB()),
-                                Color((BYTE)(g_dark ? 165 : 95), g_neu.shadow.GetR(),
-                                      g_neu.shadow.GetG(), g_neu.shadow.GetB()));
-        Pen shP(&shG, 1.7f);
-        g.DrawEllipse(&shP, rim);
     }
-}
-
-void DrawEngravedCenterIcon(Graphics& g){
-    const float R = 46.f * DIAL_SCALE;
-    Pen ringSh(Color((BYTE)(g_dark ? 45 : 38), g_neu.shadow.GetR(),
-                     g_neu.shadow.GetG(), g_neu.shadow.GetB()), 1.f);
-    g.DrawEllipse(&ringSh, KNOB_CX - R, KNOB_CY - R, R * 2, R * 2);
-    Pen ringHi(Color((BYTE)(g_dark ? 34 : 120), 255, 255, 255), 1.f);
-    g.DrawArc(&ringHi, KNOB_CX - R, KNOB_CY - R, R * 2, R * 2, -20, 115);
-
-    const float IR = 28.f * DIAL_SCALE;
-    Color base = g_pal.icon;
-    Color dk = MixC(base, g_neu.shadow, 0.75f);
-    Color lt = MixC(base, g_neu.highlight, 0.85f);
-    if (g_dark) {
-        GraphicsPath gp;
-        float glR = 48.f * DIAL_SCALE;
-        gp.AddEllipse(KNOB_CX - glR, KNOB_CY - glR, glR * 2, glR * 2);
-        PathGradientBrush pgb(&gp);
-        pgb.SetCenterColor(Color(58, base.GetR(), base.GetG(), base.GetB()));
-        Color gt(0, base.GetR(), base.GetG(), base.GetB());
-        int gn = 1;
-        pgb.SetSurroundColors(&gt, &gn);
-        pgb.SetFocusScales(0.18f, 0.18f);
-        g.FillPath(&pgb, &gp);
-        DrawMoon(g, KNOB_CX - 1.f, KNOB_CY - 1.f, IR, Color(0x66, 0x06, 0x0A, 0x10)); // 暗影底衬：微凹雕刻感
-        DrawMoon(g, KNOB_CX - 1.2f, KNOB_CY - 1.2f, IR, dk);
-        DrawMoon(g, KNOB_CX + 1.2f, KNOB_CY + 1.2f, IR, MixC(base, g_neu.highlight, 0.55f));
-        DrawMoon(g, KNOB_CX, KNOB_CY, IR, base);
-    } else {
-        DrawSun(g, KNOB_CX - 1.2f, KNOB_CY - 1.2f, IR, dk);
-        DrawSun(g, KNOB_CX + 1.2f, KNOB_CY + 1.2f, IR, lt);
-        DrawSun(g, KNOB_CX, KNOB_CY, IR, base);
+    {
+        // 中心旋钮：极轻投影 + 1px 微边框，替代原厚重凸起
+        RectF knob(KNOB_CX - FLAT_KNOB_R, KNOB_CY - FLAT_KNOB_R, FLAT_KNOB_R * 2, FLAT_KNOB_R * 2);
+        DrawNeumorphicShadow(g, knob, FLAT_KNOB_R, 1.5f, 2.5f, 6.f, g_neu.shadow,
+                             5, g_dark ? 0.55f : 0.30f);
+        SolidBrush fill(g_dark ? Color(255, 0x27, 0x35, 0x48) : Color(255, 0xFC, 0xFD, 0xFF));
+        g.FillEllipse(&fill, knob.X, knob.Y, knob.Width, knob.Height);
+        Pen edge(g_dark ? Color(255, 0x3A, 0x48, 0x5C) : g_pal.panelBorder, 1.f);
+        g.DrawEllipse(&edge, knob.X, knob.Y, knob.Width, knob.Height);
     }
+    // 居中图标：浅色太阳 / 深色月亮（与底部主题按钮约定一致）
+    Color ic = g_neu.dotOn;
+    if (g_dark) DrawMoon(g, KNOB_CX, KNOB_CY, 23.f, ic);
+    else        DrawCleanSun(g, KNOB_CX, KNOB_CY, 23.f, ic);
 }
 
 void DrawNeuConvex(Graphics& g, RectF r, float radius,
@@ -546,12 +357,8 @@ void DrawPanelStatic(Graphics& g, int W, int H){
     Font brand(L"Consolas", 18, FontStyleBold, UnitPixel);
     DrawTracked(g, L"lumen", brand, tb, W / 2.f, 26.f, 6.0f);
 
-    // —— 3D 底座（PNG 预烘焙）→ 未激活刻度孔 → 内雕中心图标 ——
-    {
-        DrawDialBase(g);
-        DrawDialHoles(g);
-        DrawEngravedCenterIcon(g);
-    }
+    // —— Phase 2 平面旋钮：C 型弧轨 → 内圈刻度点阵 → 简洁中心旋钮 ——
+    DrawFlatDial(g);
 }
 
 void DrawPanelDynamic(Graphics& g, int W, int H){
@@ -570,78 +377,25 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
         for (auto& mm : g_mons) if (mm.hdr) hdrNow = true;
     }
 
-    // 旋钮暖金环境漫反射（仅深色）：围绕当前角度的大半径低透明光晕，随亮度方向移动。
-    // 必须放动态层——静态层缓存不随 g_val 重建，画在那里光晕不会跟随刻度。
-    if (g_dark && g_val > 0) {
-        double ga = (210.0 + g_val / 100.0 * 300.0 - 90.0) * PI / 180.0;
-        float gd = DIAL_DOT_R * 0.68f;
-        float gx = KNOB_CX + gd * (float)cos(ga);
-        float gy = KNOB_CY + gd * (float)sin(ga);
-        float gr = 74.f * DIAL_SCALE;
-        GraphicsPath gp;
-        gp.AddEllipse(gx - gr, gy - gr, gr * 2, gr * 2);
-        PathGradientBrush pg(&gp);
-        pg.SetCenterColor(Color(0x1C, 0xFF, 0xE0, 0x9A));
-        Color ge(0x00, 0xF5, 0xB9, 0x52);
-        int gn = 1;
-        pg.SetSurroundColors(&ge, &gn);
-        pg.SetFocusScales(0.25f, 0.25f);
-        g.FillPath(&pg, &gp);
-    }
-
-    // 激活刻度：起点→当前点半径 0.75x→1.15x、Alpha 65%→100% 的渐进强弱；当前点 1.35x 作焦点
+    // Phase 2：进度弧 + 端点手柄（替代原环境光晕/激活刻度/旋转凹窝指针）。
+    // 角度映射与 TrackHit/DragTo 完全一致：a = 135° + 270° × val/100（屏幕角）。
+    // 动态层只画这一条弧与一个圆点，静态层（弧轨/点阵/旋钮）零重绘。
     {
-        EnsureGlowSprite();
-        const int N = DIAL_N;
-        int cur = (int)lround(g_val / 100.0 * (N - 1));
-        if (cur < 0) cur = 0;
-        for (int i = 0; i <= cur; ++i) {
-            double t = 210.0 + 300.0 * i / (N - 1);
-            double a = (t - 90.0) * PI / 180.0;
-            float x = KNOB_CX + DIAL_DOT_R * (float)cos(a);
-            float y = KNOB_CY + DIAL_DOT_R * (float)sin(a);
-            float tt = (cur > 0) ? (float)i / (float)cur : 1.0f;
-            float r = DOT_BASE_R * (0.75f + 0.40f * tt);
-            float w = 0.62f + 0.38f * tt;                  // 视觉强度 65% → 100%
-            bool isCur = (i == cur);
-            if (isCur) r = DOT_BASE_R * 1.35f;
-
-            g.DrawImage(g_glowBmp, RectF(x - r * 2.8f, y - r * 2.8f, r * 5.6f, r * 5.6f));
-            if (g_dark) {
-                // 暖白金核心 + 琥珀金外层（不透明混色，避免下层凹孔透出成"甜甜圈"）
-                Color body = MixC(g_neu.trackWell, g_neu.dotOn, w);
-                SolidBrush core(body);
-                g.FillEllipse(&core, x - r, y - r, r * 2, r * 2);
-                SolidBrush hot(MixC(body, Color(255, 228, 160), 0.72f));
-                g.FillEllipse(&hot, x - r * 0.45f, y - r * 0.45f, r * 0.9f, r * 0.9f);
-            } else {
-                Color body = MixC(g_neu.trackWell, Color(0x4B, 0x64, 0x84), w);
-                SolidBrush core(body);
-                g.FillEllipse(&core, x - r, y - r, r * 2, r * 2);
-                if (isCur) {
-                    // 双层环：紧贴点缘，不留浅色缝隙
-                    Pen ring(Color(135, 0x4B, 0x64, 0x84), 1.3f);
-                    g.DrawEllipse(&ring, x - r - 0.9f, y - r - 0.9f, (r + 0.9f) * 2, (r + 0.9f) * 2);
-                }
-            }
+        float sweep = DIAL_SWEEP_DEG * g_val / 100.f;
+        if (sweep > 0.5f) {
+            Pen prog(g_neu.dotOn, TRACK_W);
+            prog.SetStartCap(LineCapRound);
+            prog.SetEndCap(LineCapRound);
+            g.DrawArc(&prog, KNOB_CX - TRACK_R, KNOB_CY - TRACK_R, TRACK_R * 2, TRACK_R * 2,
+                      DIAL_START_DEG, sweep);
         }
-    }
-
-    // 旋钮缺口指针：随亮度旋转的物理凹窝（替代原滑动圆球，拖拽映射不变）
-    {
-        double ang = 210.0 + g_val / 100.0 * 300.0;
-        double ra = (ang - 90.0) * PI / 180.0;
-        float nx = KNOB_CX + NOTCH_R * (float)cos(ra);
-        float ny = KNOB_CY + NOTCH_R * (float)sin(ra);
-        const float NR = 7.f;
-        SolidBrush nb(MixC(g_neu.bgBase, g_neu.shadow, 0.55f));
-        g.FillEllipse(&nb, nx - NR, ny - NR, NR * 2, NR * 2);
-        Pen nr(g_neu.shadow, 1.4f);
-        g.DrawArc(&nr, nx - NR, ny - NR, NR * 2, NR * 2, 145, 125);
-        Pen nh(MixC(g_neu.highlight, g_neu.bgBase, 0.15f), 1.1f);
-        g.DrawArc(&nh, nx - NR + 1.f, ny - NR + 1.f, (NR - 1.f) * 2, (NR - 1.f) * 2, -35, 120);
-        SolidBrush nc(g_neu.dotOn);
-        g.FillEllipse(&nc, nx - 2.6f, ny - 2.6f, 5.2f, 5.2f);
+        double a = (DIAL_START_DEG + DIAL_SWEEP_DEG * g_val / 100.0) * PI / 180.0;
+        float hx = KNOB_CX + TRACK_R * (float)cos(a);
+        float hy = KNOB_CY + TRACK_R * (float)sin(a);
+        SolidBrush hd(g_neu.dotOn);
+        g.FillEllipse(&hd, hx - HANDLE_R, hy - HANDLE_R, HANDLE_R * 2, HANDLE_R * 2);
+        Pen rim(g_pal.panelBg, 2.f);   // 底色细环：把手柄从弧轨上分离出来
+        g.DrawEllipse(&rim, hx - HANDLE_R, hy - HANDLE_R, HANDLE_R * 2, HANDLE_R * 2);
     }
 
     // 百分比：浅色深蓝 / 深色琥珀（与进度弧同源）

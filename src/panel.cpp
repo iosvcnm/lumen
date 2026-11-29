@@ -245,10 +245,11 @@ int TrackHit(int x, int y){
     double deg = atan2(dy, dx) * 180.0 / PI;
     double t = deg + 90.0;
     if (t < 0) t += 360.0;
-    double rel = t - 210.0;
+    // Phase 2：与 C 弧轨同源的角度映射（起点 135°、跨度 270°，底部开口 90°）
+    double rel = t - (DIAL_START_DEG + 90.0);
     if (rel < 0) rel += 360.0;
-    if (rel > 300.0) return -1;
-    return (int)lround(rel / 300.0 * 100.0);
+    if (rel > DIAL_SWEEP_DEG) return -1;
+    return (int)lround(rel / DIAL_SWEEP_DEG * 100.0);
 }
 
 void DragTo(int x, int y){
@@ -257,10 +258,10 @@ void DragTo(int x, int y){
     double deg = atan2(dy, dx) * 180.0 / PI;
     double t = deg + 90.0;
     if (t < 0) t += 360.0;
-    double rel = t - 210.0;
+    double rel = t - (DIAL_START_DEG + 90.0);
     if (rel < 0) rel += 360.0;
-    if (rel > 300.0) return;
-    int nv = (int)lround(rel / 300.0 * 100.0);
+    if (rel > DIAL_SWEEP_DEG) return;
+    int nv = (int)lround(rel / DIAL_SWEEP_DEG * 100.0);
     int delta = nv - g_val;
     delta = std::max(-5, std::min(5, delta));
     if (delta) Post(g_val + delta);
