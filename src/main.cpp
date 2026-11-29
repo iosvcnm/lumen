@@ -717,8 +717,11 @@ void RegisterClasses(){
             // message-only 窗口收不到广播：主题/DPI 变化也经这里转给主消息窗口。
             // WM_SETTINGCHANGE 的 lParam 可能是系统地址空间里的字符串，转发时清空避免误读；
             // WM_SYSCOMMAND 的 lParam 同理，屏保广播一律清零。
+            // 注意必须 SendMessage 不能 Post：WM_SETTINGCHANGE 是 sync-only 消息，
+            // PostMessageW 直接失败（err=1159 ERROR_MESSAGE_SYNC_ONLY），v1.4.3 起转发从未真正送达。
+            // 广播窗与 g_msg 同在主线程，SendMessage 是同线程直接调用，无死锁风险。
             bool clearLp = (m == WM_SETTINGCHANGE || m == WM_SYSCOMMAND);
-            if (g_msg) PostMessageW(g_msg, m, wp, clearLp ? 0 : lp);
+            if (g_msg) SendMessageW(g_msg, m, wp, clearLp ? 0 : lp);
             return 0;
         }
         return DefWindowProcW(h, m, wp, lp);
