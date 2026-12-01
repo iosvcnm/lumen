@@ -61,19 +61,17 @@ void LoadConfig(){
     g_hkShowMod = (UINT)RegGet(L"HotShowMod", MOD_CONTROL | MOD_ALT);
     g_hkShowVk  = (UINT)RegGet(L"HotShowVk", 'B');
     g_cfgSel    = RegGetStr(L"SelMonitor", L"");
-    g_gammaDim = RegGet(L"GammaDim", 0);
+    g_gammaDim = (int)RegGet(L"GammaDim", 2);
+    if (g_gammaDim < 0 || g_gammaDim > 2) g_gammaDim = 0;
     g_wheelTray  = RegGet(L"WheelTray", 1) ? 1 : 0;
     g_wheelPanel = RegGet(L"WheelPanel", 1) ? 1 : 0;
     g_keyBright  = RegGet(L"KeyBright", 0) ? 1 : 0;
     g_ddcOff     = RegGet(L"DdcScreenOff", 0) ? 1 : 0;
     g_cfgBadge   = RegGet(L"TaskbarBadge", 0) ? 1 : 0;
     g_setFold = RegGet(L"SetFold", 0) & 0x1F;  // 分组折叠状态：原有 bit0..3 含义不变，新增 bit4 亮度与显示
-    g_wlMax = RegGet(L"WlMax", 0);
     g_idleDim = RegGet(L"IdleDim", 1) ? 1 : 0;   // 静止自动降暗，默认开
     { int m = (int)RegGet(L"IdleDimMin", 2);  g_idleDimMin = (m >= 1 && m <= 60) ? m : 2; }
     { int p = (int)RegGet(L"IdleDimPct", 40); g_idleDimPct = (p >= 10 && p <= 90) ? p : 40; }
-    { int tx = RegGet(L"TrayX", -1), ty = RegGet(L"TrayY", -1);
-      if (tx >= 0 && ty >= 0) { g_iconPt = POINT{tx, ty}; g_iconHover = true; } }
     g_osdPos.x = (int)RegGet(L"OsdX", (DWORD)-1);   // 屏幕坐标可为负（副屏在主屏左侧），-1 = 未拖过
     g_osdPos.y = (int)RegGet(L"OsdY", (DWORD)-1);
     if (g_osdPos.x < 0 || g_osdPos.y < 0) { g_osdPos.x = -1; g_osdPos.y = -1; }

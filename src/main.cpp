@@ -134,27 +134,38 @@ void TogglePanel(){
     else ShowPanel();
 }
 
-void DoCalWL(){
-    CreateThread(nullptr, 0, CalWLThread, nullptr, 0, nullptr);   // 6 秒采样，气泡报结果
+
+// 自动模式与 HDR 状态同步：HDR 开启即接管软件调光（部分固件对 0x10 是「假成功」——
+// 写入/读回都正常但画面不变，靠失败检测永远触发不了）；HDR 关闭则回退 DDC 背光。
+static bool AutoGammaSync(){
+    if (g_hdrAny.load() && g_gammaDim == 2 && !g_gammaEngaged) {
+        g_gammaEngaged = true;
+        g_gammaDead.store(false);
+        Post(g_val);
+        static bool told = false;              // 气泡每个进程只提示一次，避免频繁切 HDR 时打扰
+        if (!told && g_msg) { told = true; PostMessageW(g_msg, WM_AUTOGAMMA, 0, 0); }
+        return true;
+    }
+    if (!g_hdrAny.load() && g_gammaEngaged) {
+        g_gammaEngaged = false;
+        ResetGammaAll();
+        OverlayCloseAll();
+        Post(g_val);                           // 回 DDC 背光通路
+        return true;
+    }
+    return false;
 }
 
-void DoCalWheel(){
-    g_calibrating = true;
-    wchar_t info[96];
-    swprintf(info, 96, tr(S_CALIBHINT));
-    g_nid.uFlags |= NIF_INFO;
-    wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
-    wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
-    g_nid.dwInfoFlags = NIIF_INFO;
-    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-    g_nid.uFlags &= ~NIF_INFO;
-}
-
-void DoGammaToggle(){
-    g_gammaDim = g_gammaDim ? 0 : 1;
+void DoGammaToggle(){                        // 单键循环：关 → HDR 下自动 → 始终开启 → 关
+    bool wasActive = GammaActive();
+    g_gammaDim = (g_gammaDim == 0) ? 2 : (g_gammaDim == 2 ? 1 : 0);
+    if (g_gammaDim != 2) g_gammaEngaged = false;   // 离开自动模式：解除运行时触发
+    else if (g_hdrAny.load()) g_gammaEngaged = true;   // 切到自动时 HDR 已开着：立即接管
     RegPut(L"GammaDim", g_gammaDim);
-    if (!g_gammaDim) { ResetGammaAll(); OverlayCloseAll(); }   // 关闭即恢复
-    else Post(g_val);                        // 开启立即按当前亮度应用
+    bool active = GammaActive();
+    if (active) g_gammaDead.store(false);          // 重新启用：给 gamma LUT 一次重新判定的机会
+    else { ResetGammaAll(); OverlayCloseAll(); }   // 待命/关闭：恢复原始 LUT 与遮罩
+    if (active || wasActive) Post(g_val);          // 通路切换后按当前亮度重放
 }
 
 void ShowMenu(){
@@ -277,42 +288,12 @@ DWORD WINAPI CheckUpdateTh(LPVOID){
     return 0;
 }
 
-DWORD WINAPI CalWLThread(LPVOID){
-    UINT32 np = 0, nm = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) {
-        PostMessageW(g_msg, WM_WLCAL, 0, 0);
-        return 0;
-    }
-    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
-    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm,
-                           modes.data(), nullptr) != ERROR_SUCCESS || np == 0) {
-        PostMessageW(g_msg, WM_WLCAL, 0, 0);
-        return 0;
-    }
-    LUID a = paths[0].targetInfo.adapterId;
-    ULONG id = paths[0].targetInfo.id, mn = 0xFFFFFFFF, mx = 0;
-    for (int k = 0; k < 40; ++k) {
-        struct WLQ { DISPLAYCONFIG_DEVICE_INFO_HEADER header; ULONG SDRWhiteLevel; } w{};
-        w.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
-        w.header.size = sizeof(w);
-        w.header.adapterId = a; w.header.id = id;
-        if (DisplayConfigGetDeviceInfo(&w.header) == ERROR_SUCCESS && w.SDRWhiteLevel) {
-            if (w.SDRWhiteLevel < mn) mn = w.SDRWhiteLevel;
-            if (w.SDRWhiteLevel > mx) mx = w.SDRWhiteLevel;
-        }
-        Sleep(150);
-    }
-    PostMessageW(g_msg, WM_WLCAL, (WPARAM)(mx > mn + 300 ? mx : 0), 0);
-    return 0;
-}
-
 LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp){
     // 任务栏贴片：点击全部由钩子接管并吞掉。任务栏在前台时会盖住贴片的命中层，
     // 钩子仍能拿到点击；双击打开面板，也避免任务栏抢前台/误触底下的任务按钮。
     if (code == HC_ACTION && g_msg && (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONUP)) {
         auto* ms = (MOUSEHOOKSTRUCTEX*)lp;
-        bool inBadge = g_badgeShown && !g_calibrating && PtInRect(&g_badgeRect, ms->pt);
+        bool inBadge = g_badgeShown && PtInRect(&g_badgeRect, ms->pt);
         if (inBadge) {
             if (wp == WM_LBUTTONDOWN) {
                 DWORD now = GetTickCount();
@@ -333,32 +314,8 @@ LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp){
         }
         if (wp == WM_LBUTTONDOWN) g_badgeLastClick = 0;   // 在贴片外按下：打断双击序列
     }
-    // 校准模式：点击任务栏托盘区内的 lumen 图标 → 记录光标位置为滚轮热区中心
-    if (code == HC_ACTION && g_calibrating && g_msg &&
-        (wp == WM_LBUTTONDOWN || wp == WM_LBUTTONUP)) {
-        auto* ms = (MOUSEHOOKSTRUCTEX*)lp;
-        HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
-        HWND tn = shell ? FindWindowExW(shell, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
-        RECT r{};
-        if (tn && GetWindowRect(tn, &r) && PtInRect(&r, ms->pt) && wp == WM_LBUTTONUP) {
-            g_iconPt = ms->pt;
-            g_iconHover = true;
-            g_calibrating = false;
-            RegPut(L"TrayX", g_iconPt.x);
-            RegPut(L"TrayY", g_iconPt.y);
-            wchar_t info[96];
-            swprintf(info, 96, tr(S_CALDONE2), g_iconPt.x, g_iconPt.y);
-            g_nid.uFlags |= NIF_INFO;
-            wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
-            wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
-            g_nid.dwInfoFlags = NIIF_INFO;
-            Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-            g_nid.uFlags &= ~NIF_INFO;
-            return 1;   // 吞掉这次点击（不触发面板开关）
-        }
-    }
     // 滚轮不经过本钩子：统一由主窗口的 WM_INPUT（Raw Input）处理，
-    // 避免同一次滚轮在两条通路上各调一次亮度；钩子只负责上面的图标位置校准。
+    // 避免同一次滚轮在两条通路上各调一次亮度。
     return CallNextHookEx(g_mouseLL, code, wp, lp);
 }
 
@@ -455,8 +412,6 @@ LRESULT OnMsgRawInput(HWND /*hwnd*/, LPARAM lp){
                     RECT rc{};
                     bool hit = IconRect(&rc) &&
                                pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
-                    if (!hit && g_iconHover)          // 图标矩形取不到时，退回校准位置 ±20/±26
-                        hit = abs(pt.x - g_iconPt.x) <= 20 && abs(pt.y - g_iconPt.y) <= 26;
                     if (hit) {
                         // 按实际格数即时生效：快速滚动时数值跟手，写入频率由 Writer 合并
                         int steps = (d / WHEEL_DELTA) * g_step;
@@ -487,26 +442,6 @@ LRESULT OnMsgRawInput(HWND /*hwnd*/, LPARAM lp){
         }
     }
     return 0;
-}
-
-void OnMsgWlCal(WPARAM wp){
-    ULONG mx = (ULONG)wp;
-    wchar_t info[128];
-    if (mx >= 1500 && mx <= 20000) {
-        g_wlMax = (int)mx;
-        RegPut(L"WlMax", g_wlMax);
-        RefreshHdrFlags(g_mons);
-        swprintf(info, 128, tr(S_CALDONE), mx);
-        Post(g_val);                      // 标定只刷新提示/诊断刻度，重放一次保持状态同步
-    } else {
-        swprintf(info, 128, tr(S_CALFAIL));
-    }
-    g_nid.uFlags |= NIF_INFO;
-    wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
-    wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
-    g_nid.dwInfoFlags = NIIF_INFO;
-    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-    g_nid.uFlags &= ~NIF_INFO;
 }
 
 void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
@@ -541,6 +476,7 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
         KillTimer(g_msg, TMR_WAKE_REPLAY);
         g_dispChangeTick = 0;                // 取消 gamma 写入静默期
         WriterClearSick();         // 清除 DDC 写入冷却期
+        g_gammaDead.store(false);            // 唤醒后显示链路重建，复位 LUT 失效锁存
         DropDcCache();                       // 休眠后 DC 可能失效，重建
         g_mons = Scan();
         ApplyNames(g_mons);
@@ -559,8 +495,12 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
     if (wp == TMR_IDLE) {
         IdleDimTick();                          // 静止自动降暗巡检（1s 一跳）
     }
-    if (wp == TMR_HDR_POLL && RefreshHdrFlags(g_mons) && g_hwnd)
-        InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
+    if (wp == TMR_HDR_POLL) {
+        bool changed = RefreshHdrFlags(g_mons);
+        if (AutoGammaSync()) changed = true;   // HDR 开 → 接管软件调光；HDR 关 → 回退 DDC
+        if (changed && g_hwnd)
+            InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
+    }
 }
 
 void OnMsgUpdate(WPARAM wp){
@@ -587,11 +527,13 @@ void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
         SetTimer(g_msg, TMR_WAKE_REPLAY, 700, nullptr);
     }
     g_dispChangeTick = GetTickCount();   // 模式切换窗口：暂停 gamma 写入避开 GDI 挂死
+    g_gammaDead.store(false);            // 模式切换：重新判定 gamma LUT 是否可用
     g_namesDone = false;
     g_mons = Scan();
     ApplyNames(g_mons);
     MatchSavedSelection();
-    RestoreBrightness();
+    AutoGammaSync();           // HDR 开/关与自动模式同步（HDR 切换常走这条路径）
+    RestoreBrightness(true);   // 强制重放：Scan 在切换窗口内用记忆值，不能靠差值判断跳过
     OverlayPrune();
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -655,9 +597,16 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
     }
 
-    case WM_WLCAL:
-        OnMsgWlCal(wp);
+    case WM_AUTOGAMMA: {   // HDR 下 DDC 被固件锁定，Writer 已自动切到软件调光
+        g_nid.uFlags |= NIF_INFO;
+        wcsncpy(g_nid.szInfo, tr(S_AUTOGAMMA), 255); g_nid.szInfo[255] = 0;
+        wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+        g_nid.dwInfoFlags = NIIF_INFO;
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+        g_nid.uFlags &= ~NIF_INFO;
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);   // 设置页开关状态同步
         return 0;
+    }
 
     case WM_TIMER:
         OnMsgTimer(hwnd, wp);
@@ -830,8 +779,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                 nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 
     WriterStart();
-    if (!g_gammaDim) ResetGammaAll();   // 归一遗留状态：上个实例被强杀时可能留下调暗的 ramp
-    if (g_gammaDim) {
+    if (!GammaActive()) ResetGammaAll();   // 归一遗留状态：上个实例被强杀时可能留下调暗的 ramp
+    if (GammaActive()) {
         // 预热每屏 DC：HDR 下 CreateDCW 可能长时间阻塞，放在主线程启动阶段做一次
         std::vector<HMONITOR> hs;
         EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR h, HDC, LPRECT, LPARAM lp) {
@@ -845,6 +794,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     g_mons = Scan();
     ApplyNames(g_mons);
+    AutoGammaSync();              // HDR 已开启则立即接管软件调光（模式 2）
     RestoreBrightness();          // 重启后恢复每台屏的上次亮度
     ApplyAutoBrightness();
     BadgeApplyEnabled();          // 任务栏数值贴片（可选，默认关；跟任务栏显隐）

@@ -25,6 +25,7 @@ std::wstring g_cfgSel;   // 上次选中的显示器键，空 = 全部 / ALL
 int  g_val = 50;
 bool g_dark = false;
 std::atomic<bool> g_fail{false};
+std::atomic<bool> g_failDdc{false};
 
 int  g_cfgAuto = 0, g_cfgDelay = 25, g_cfgTheme = 0, g_cfgStart = 0;
 int  g_idleDim = 1;             // 静止自动降暗开关（注册表 IdleDim，默认开）
@@ -98,18 +99,14 @@ int g_wheelTray = 1, g_wheelPanel = 1;   // 鼠标设置：托盘图标 / 打开
 int g_keyBright = 0;                     // 键盘 HID 亮度键（Consumer 0x6F/0x70），默认关
 int g_ddcOff = 0;                        // 精确熄屏（DDC 0xD6）开关，默认关——MStar 方案显示器有永久损坏 OSD 的已知固件缺陷（issue #6）
 unsigned long long g_lastKeyTick = 0;    // 亮度键去抖（按住键 auto-repeat ~30/s）
-int g_gammaDim = 0;   // 软件调光：HDR 固件锁 DDC 亮度时的 gamma 回退通路
-std::atomic<float> g_baseL{1.f};   // 仅供提示/诊断：当前白电平 ÷ 标定最大值（1 = 未标定 / 滑条最右）
+int g_gammaDim = 2;   // 软件调光：0 关 / 1 始终开启 / 2 HDR 下自动（默认）
+bool g_gammaEngaged = false;    // 自动模式已被触发（运行时状态：HDR 关闭自动解除，不写注册表）
 DWORD g_dispChangeTick = 0;        // 最近一次显示模式切换（HDR 开关等）
 DWORD g_saverTick = 0;             // 屏保启动时刻（0 = 不在屏保/尚未确认退出）
 DWORD g_saverInputBase = 0;        // 进入屏保时的最后输入时间戳（用于判定退出）
 std::atomic<bool> g_gammaDead{false}; // HDR 下 gamma LUT 不生效（读回校验失败）→ 全区间遮罩
 std::atomic<bool> g_hdrAny{false};    // 任一活动显示路径处于 Windows HDR（屏被 Scan 丢弃时兜底）
 std::atomic<ULONG> g_hdrAnyWl{0};    // 上述路径的 SDR 白电平（提示行 / 基准补偿兜底）
-POINT g_iconPt{};                    // 托盘图标实时位置（悬停时由 WM_MOUSEMOVE 更新）
-bool g_iconHover = false;            // 是否已获得图标位置（获得后滚轮判定收窄到图标邻域）
-bool g_calibrating = false;          // 校准中：下一次托盘左键点击记录图标位置
-int g_wlMax = 0;                   // 标定的滑条最大白电平（0 = 未标定）
 
 // ---- 任务栏数值贴片（可选）：无底框；静止=日/夜小图标，悬停上方=设备名+数值 ----
 int  g_cfgBadge = 0;               // 注册表 TaskbarBadge，默认关

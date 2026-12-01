@@ -141,6 +141,27 @@ struct WmiApi {
         return val;
     }
 
+    // 内置屏的 WMI 实例名（形如 DISPLAY\BOE0C8E\{...}\0002），用于与 DDC 条目去重
+    std::wstring InstanceName() {
+        std::lock_guard<std::mutex> lk(m);
+        if (!EnsureLocked()) return L"";
+        IEnumWbemClassObject* en = Query(L"SELECT InstanceName FROM WmiMonitorBrightness");
+        if (!en) return L"";
+        std::wstring out;
+        IWbemClassObject* obj = nullptr;
+        ULONG n = 0;
+        if (en->Next(1500, 1, &obj, &n) == S_OK && n == 1) {
+            VARIANT v;
+            VariantInit(&v);
+            if (SUCCEEDED(obj->Get(L"InstanceName", 0, &v, nullptr, nullptr)) && v.vt == VT_BSTR && v.bstrVal)
+                out = v.bstrVal;
+            VariantClear(&v);
+            obj->Release();
+        }
+        en->Release();
+        return out;
+    }
+
     // 原生亮度写入（Writer 线程调用）：ExecMethod 只传 Brightness。
     // 不带 Timeout 参数——带 Timeout 的 ExecMethod 在部分机器（本机实测）被拒；
     // 去掉后可用，实测 ~9ms，比 PowerShell 子进程通路（~400ms）快约 45 倍。
@@ -221,9 +242,17 @@ std::vector<Mon> Scan(){
         arr.n = cnt;
         if (!GetPhysicalMonitorsFromHMONITOR(h, cnt, arr.v.data())) { arr.n = 0; continue; }
 
+        // HDR 切换等显示模式变化后数秒内 DDC 可能整体失联：此窗口跳过阻塞式回读，
+        // 避免界面卡死；可调判定与百分比沿用 Last_ 记忆，不会把屏误判为不可调
+        bool changeWindow = g_dispChangeTick && GetTickCount() - g_dispChangeTick < 3000;
         for (DWORD i = 0; i < cnt; ++i) {
             DWORD mn = 0, cur = 0, mx = 0;
-            bool ok = GetMonitorBrightness(arr.v[i].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn;
+            bool ok;
+            if (changeWindow) {
+                ok = RegGet((L"Last_" + MonitorKey(mi.szDevice)).c_str(), -1) >= 0;
+            } else {
+                ok = GetMonitorBrightness(arr.v[i].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn;
+            }
             Mon m;
             m.dev = mi.szDevice;
             m.gdiDev = mi.szDevice;
@@ -233,14 +262,14 @@ std::vector<Mon> Scan(){
             if (m.name.empty()) m.name = mi.szDevice;
             m.controllable = ok;
             m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-            m.mn = mn; m.mx = mx;
+            m.mn = mn; m.mx = mx ? mx : 100;
             if (!ok) continue;
-            m.pct = (int)((cur - mn) * 100u / (mx - mn));
-            if (g_gammaDim) {
-                // 软件调光模式：DDC 寄存器被 HDR 固件锁在自身 SDR 值，回读无意义——
-                // 初始百分比改用 lumen 自己的记忆（Last_<key>），与 ApplyGammaDim 的写入同源
-                m.pct = RegGet((L"Last_" + m.key).c_str(), m.pct);
+            if (changeWindow || GammaActive()) {
+                // 软件调光 / 切换窗口：DDC 回读不可靠，百分比用 lumen 自己的记忆（Last_<key>）
+                m.pct = RegGet((L"Last_" + m.key).c_str(), 50);
                 if (m.pct < 0 || m.pct > 100) m.pct = 50;
+            } else {
+                m.pct = (int)((cur - mn) * 100u / (mx - mn));
             }
             out.push_back(m);
         }
@@ -248,16 +277,37 @@ std::vector<Mon> Scan(){
 
     int wv = g_wmi.Read();
     if (wv >= 0) {
-        Mon m;
-        m.dev = L"WMI";        // 写入走 WmiSetBrightness，不是 GDI 设备名
-        m.gdiDev.clear();      // 由 RefreshHdrFlags 反查内置面板的真实 GDI 名
-        m.key = L"WMI";
-        m.off = std::max(-25, std::min(25, RegGet(L"Off_WMI", 0)));
-        m.name = tr(S_BUILTINSCR);
-        m.controllable = true;
-        m.wmi = true;
-        m.pct = std::min(100, wv);
-        out.push_back(m);
+        // 内置屏若同时暴露 DDC 通道，会与 WMI 条目重复（同一块面板出现两次）：
+        // 用 WMI InstanceName（DISPLAY\BOE0C8E\{...}\0002）与 DDC 条目键（MONITOR\...）比对，
+        // 命中则只保留一条：DDC 可调 → 用 DDC；DDC 不可调 → 用 WMI 条目替换它
+        // WMI InstanceName 形如 DISPLAY\BOE0C8E\5&...&UID4355_0，与 DDC 键 MONITOR\BOE0C8E\{...}\0002
+        // 后缀格式不同，只能取硬件 ID 段（EDID 厂商+型号，如 BOE0C8E）比对
+        auto hwid = [](const std::wstring& s) -> std::wstring {
+            size_t p1 = s.find(L'\\');
+            if (p1 == std::wstring::npos) return L"";
+            size_t p2 = s.find(L'\\', p1 + 1);
+            return s.substr(p1 + 1, p2 == std::wstring::npos ? std::wstring::npos : p2 - p1 - 1);
+        };
+        std::wstring hid = hwid(g_wmi.InstanceName());
+        int dup = -1;
+        if (!hid.empty())
+            for (int i = 0; i < (int)out.size(); ++i)
+                if (lstrcmpiW(hwid(out[i].key).c_str(), hid.c_str()) == 0) { dup = i; break; }
+        if (dup >= 0 && out[dup].controllable) {
+            // DDC 通路可用：不追加 WMI 伪条目
+        } else {
+            if (dup >= 0) out.erase(out.begin() + dup);
+            Mon m;
+            m.dev = L"WMI";        // 写入走 WmiSetBrightness，不是 GDI 设备名
+            m.gdiDev.clear();      // 由 RefreshHdrFlags 反查内置面板的真实 GDI 名
+            m.key = L"WMI";
+            m.off = std::max(-25, std::min(25, RegGet(L"Off_WMI", 0)));
+            m.name = tr(S_BUILTINSCR);
+            m.controllable = true;
+            m.wmi = true;
+            m.pct = std::min(100, wv);
+            out.push_back(m);
+        }
     }
     RefreshHdrFlags(out);
     return out;
@@ -405,16 +455,13 @@ bool ApplyGammaScale(const std::wstring& dev, float scale){
     if (!dc) return false;
     BackupRamp(dev, dc);
     bool ok = WriteRamp(dc, dev, scale);
-    if (!ok) {
-        static int s_bad = 0;
-        if (++s_bad >= 2) {
-            g_gammaDead.store(true);      // 连续两次读回不符：此环境 LUT 不生效，转全区间遮罩
-            const RampBak* b = FindRampBak(dev);
-            if (b) SetDeviceGammaRamp(dc, (LPVOID)b->r);
-        }
-    } else {
-        static int s_ok = 0;
-        (void)s_ok;
+    static int s_bad = 0;
+    if (ok) {
+        s_bad = 0;                        // 成功即清零：只有连续失败才判定 LUT 不生效
+    } else if (++s_bad >= 2) {
+        g_gammaDead.store(true);          // 连续两次读回不符：此环境 LUT 不生效，转全区间遮罩
+        const RampBak* b = FindRampBak(dev);
+        if (b) SetDeviceGammaRamp(dc, (LPVOID)b->r);
     }
     return ok;
 }
@@ -520,7 +567,7 @@ void OverlayPrune(){
 }
 
 bool WriteOne(const std::wstring& dev, int pct, unsigned delayMs){
-    if (g_gammaDim && dev != L"WMI") {          // 软件调光：gamma + 遮罩替代 DDC（HDR 固件锁亮度时用）
+    if (GammaActive() && dev != L"WMI") {      // 软件调光：gamma + 遮罩替代 DDC（HDR 固件锁亮度时用）
         float scale = 1.f;
         int dim = 0;
         ComputeDim(pct, &scale, &dim);          // 白电平补偿：pct = 总亮度（Windows 基准无关）
@@ -825,7 +872,7 @@ bool RefreshHdrFlags(std::vector<Mon>& mons){
         }
     }
 
-    bool changed = false;
+    bool changed = false, hdrFlip = false;
     for (auto& m : mons) {
         std::wstring key = m.dev;
         bool now = false;
@@ -844,34 +891,14 @@ bool RefreshHdrFlags(std::vector<Mon>& mons){
             auto iw = wlOf.find(key);
             wl = (iw != wlOf.end()) ? iw->second : 0;
         }
-        if (now != m.hdr) { m.hdr = now; changed = true; }
+        if (now != m.hdr) { m.hdr = now; changed = true; hdrFlip = true; }
         if (wl != m.sdrwl) { m.sdrwl = wl; changed = true; }
     }
 
     if (g_hdrAny.load() != anyHdr) { g_hdrAny.store(anyHdr); changed = true; }
     if (g_hdrAnyWl.load() != anyWl) { g_hdrAnyWl.store(anyWl); changed = true; }
+    if (hdrFlip) g_gammaDead.store(false);   // HDR 开关会重建显示链路：给 gamma LUT 一次重新判定的机会
 
-    // 诊断用基准系数（不再参与 ComputeDim 换算）：优先取当前选中屏白电平 ÷ 标定最大值
-    float baseL = 1.f;
-    bool gotBase = false;
-    if (g_wlMax >= 1500) {
-        if (g_sel >= 0 && g_sel < (int)mons.size() && mons[g_sel].hdr && mons[g_sel].sdrwl >= 500) {
-            baseL = (float)mons[g_sel].sdrwl / (float)g_wlMax;
-            gotBase = true;
-        } else {
-            for (auto& m : mons)
-                if (m.hdr && m.sdrwl >= 500) {
-                    baseL = (float)m.sdrwl / (float)g_wlMax;
-                    gotBase = true;
-                    break;
-                }
-        }
-        if (!gotBase && anyHdr && anyWl >= 500)
-            baseL = (float)anyWl / (float)g_wlMax;   // 屏被 DDC 读失败丢掉时用真实白电平
-    }
-    if (baseL > 1.f) baseL = 1.f;
-    if (baseL < 0.1f) baseL = 1.f;        // 异常值 → 退回 1
-    g_baseL.store(baseL);
     return changed;
 }
 
@@ -960,16 +987,29 @@ struct Writer {
             auto gap = std::chrono::milliseconds(gapMs) - (std::chrono::steady_clock::now() - last);
             if (gap.count() > 0) std::this_thread::sleep_for(gap);
 
-            if (GetTickCount64() < (ULONGLONG)sickUntil.load()) continue;   // 冷却期：丢弃硬件写入（状态层已记账；sickUntil 只为 0 或 now+8000，非负）
+            if (GetTickCount64() < (ULONGLONG)sickUntil.load()) {
+                // 冷却期：不丢本批，挂起后 200ms 复查一次；期间有新调节会覆盖为最新值，
+                // 冷却结束后自动补写（旧逻辑直接丢弃，表现为「调了屏幕没反应」）
+                { std::lock_guard<std::mutex> lk(m); if (!has) { jobs = std::move(dp); has = true; } }
+                Sleep(200);
+                continue;
+            }
 
             // 写入放独立线程 + 4s 看门狗：DDC 卡死时放弃该批（子线程自行了结），
             // 主循环继续服务后续调节，冷却 8s 后自动重试，避免一条死写拖垮全部亮度功能
             auto done = std::make_shared<std::atomic<bool>>(false);
             auto okv = std::make_shared<std::atomic<bool>>(true);
-            std::thread([dp, done, okv]() {
-                bool o = true;
-                for (auto& j : dp) if (!WriteOne(j.first, j.second, 0)) o = false;
+            auto ddcv = std::make_shared<std::atomic<bool>>(false);
+            bool anyDdc = false;
+            for (auto& j : dp) if (j.first != L"WMI") { anyDdc = true; break; }
+            std::thread([dp, done, okv, ddcv]() {
+                bool o = true, dd = false;
+                for (auto& j : dp) {
+                    bool r = WriteOne(j.first, j.second, 0);
+                    if (!r) { o = false; if (j.first != L"WMI") dd = true; }
+                }
                 okv->store(o);
+                ddcv->store(dd);
                 done->store(true);
             }).detach();
             for (int i = 0; i < 80 && !done->load(); ++i) Sleep(50);
@@ -977,11 +1017,25 @@ struct Writer {
             bool ok;
             if (done->load()) {
                 ok = okv->load();
+                g_failDdc = ddcv->load();
             } else {
                 ok = false;
+                g_failDdc = anyDdc;   // 超时多为 DDC 卡死
                 sickUntil.store((long long)GetTickCount64() + 8000);
             }
             g_fail = !ok;
+
+            // HDR 下 DDC 亮度被固件锁定（0x10 写入被拒/被忽略）：自动启用软件调光（=2 自动态），
+            // 并把本批按 gamma 通路重放。HDR 关闭后由 TMR_HDR_POLL 自动回退；
+            // 用户把模式设为「关」或「始终开启」时不进入自动切换。
+            if (!ok && g_failDdc && g_hdrAny.load() && g_gammaDim == 2 && !g_gammaEngaged) {
+                g_gammaEngaged = true;     // 仅运行时状态：HDR 关闭后自动解除，不写注册表
+                g_gammaDead.store(false);  // 进入软件调光：重新判定 LUT，避免继承旧锁存直接落全遮罩
+                sickUntil.store(0);        // 已切走 DDC，冷却不再需要，否则重放会被吞掉
+                if (g_msg) PostMessageW(g_msg, WM_AUTOGAMMA, 0, 0);
+                std::lock_guard<std::mutex> lk(m);
+                if (!has) { jobs = dp; has = true; cv.notify_one(); }   // 已有更新的调节值则不覆盖
+            }
             last = std::chrono::steady_clock::now();
         }
         CoUninitialize();
@@ -1049,20 +1103,22 @@ void Adjust(int delta){
 }
 
 void RestoreBrightness(bool force ){
+    std::vector<std::pair<std::wstring, int>> jobs;   // 合并成一次投递：Post 是覆盖式，逐台发会丢任务
     for (auto& m : g_mons) {
         if (!m.controllable) continue;
         int last = RegGet((L"Last_" + m.key).c_str(), -1);
         if (last < 0 || last > 100) continue;
-        if (g_gammaDim && m.dev != L"WMI") {
+        if (GammaActive() && m.dev != L"WMI") {
             // gamma 状态不跨进程存活：无论 DDC 回读值是否一致，启动都必须重放
             m.pct = last;
-            g_writer.Post({ { m.dev, last } });
+            jobs.push_back({ m.dev, last });
             continue;
         }
         if (!force && last == m.pct) continue;
         m.pct = last;
-        g_writer.Post({ { m.dev, last } });
+        jobs.push_back({ m.dev, last });
     }
+    if (!jobs.empty()) g_writer.Post(std::move(jobs));
     int sum = 0, n = 0;
     for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
     if (n) g_val = sum / n;
@@ -1072,18 +1128,17 @@ void CopyDiagnostics(){
     if (g_mons.empty()) g_mons = Scan();
     std::wstring t = std::wstring(L"lumen ") + APP_VERSION;
     wchar_t b[320];
-    swprintf(b, 320, L"\r\nlang=%d theme=%d step=%d ddc=%d auto=%d(%d-%d) autostart=%d gamma=%d wheel=%d/%d key=%d badge=%d hookFail=%d",
+    swprintf(b, 320, L"\r\nlang=%d theme=%d step=%d ddc=%d auto=%d(%d-%d) autostart=%d gamma=%d engaged=%d wheel=%d/%d key=%d badge=%d hookFail=%d",
              g_lang, g_cfgTheme, g_step, g_cfgDelay, g_cfgAuto, g_cfgStartH, g_cfgEndH,
-             g_cfgStart, g_gammaDim, g_wheelTray, g_wheelPanel, g_keyBright, g_cfgBadge, g_hookDead ? 1 : 0);
+             g_cfgStart, g_gammaDim, g_gammaEngaged ? 1 : 0, g_wheelTray, g_wheelPanel, g_keyBright, g_cfgBadge, g_hookDead ? 1 : 0);
     t += b;
     swprintf(b, 320, L"\r\nhotkeys: up=%ls down=%ls show=%ls",
              HotkeyText(g_hkUpMod, g_hkUpVk).c_str(),
              HotkeyText(g_hkDownMod, g_hkDownVk).c_str(),
              HotkeyText(g_hkShowMod, g_hkShowVk).c_str());
     t += b;
-    swprintf(b, 320, L"\r\nhdrAny=%d hdrAnyWl=%lu baseL=%.3f gammaDead=%d wlMax=%d",
-             g_hdrAny.load() ? 1 : 0, g_hdrAnyWl.load(), g_baseL.load(),
-             g_gammaDead.load() ? 1 : 0, g_wlMax);
+    swprintf(b, 320, L"\r\nhdrAny=%d hdrAnyWl=%lu gammaDead=%d",
+             g_hdrAny.load() ? 1 : 0, g_hdrAnyWl.load(), g_gammaDead.load() ? 1 : 0);
     t += b;
     for (auto& m : g_mons) {
         swprintf(b, 320, L"\r\nmonitor: %ls | key=%ls | dev=%ls | gdi=%ls | ctrl=%d pct=%d hdr=%d wl=%lu",

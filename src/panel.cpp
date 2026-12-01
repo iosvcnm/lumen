@@ -546,10 +546,6 @@ bool SetGeneralClick(HWND hwnd, int x, int sy){
 }
 
 bool SetMouseClick(HWND hwnd, int x, int sy){
-    if (InRect(SetCalWheelRect(), x, sy)) {  // 校准滚轮图标位置（自托盘迁入）
-        DoCalWheel();
-        return true;
-    }
     if (InRect(SetMouseToggleRect(0), x, sy)) {
         g_wheelTray = g_wheelTray ? 0 : 1;
         RegPut(L"WheelTray", g_wheelTray);
@@ -624,16 +620,12 @@ bool SetAdvClick(HWND hwnd, int x, int sy){
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
-    if (InRect(SetAdvToggleRect(6), x, sy)) {       // 软件调光（自托盘迁入）
-        DoGammaToggle();
+    if (InRect(SetGammaValueRect(), x, sy)) {        // 软件调光：仅右侧值胶囊可点，避免整行误触
+        DoGammaToggle();                             // 循环 关 → HDR 下自动 → 始终开启
         InvalidateRect(hwnd, nullptr, FALSE);
         return true;
     }
-    if (InRect(SetCalWLRect(), x, sy)) {         // 标定 HDR 基准亮度（自托盘迁入）
-        DoCalWL();
-        return true;
-    }
-    if (InRect(SetAdvToggleRect(8), x, sy)) {       // 精确熄屏（DDC 0xD6）
+    if (InRect(SetAdvToggleRect(7), x, sy)) {       // 精确熄屏（DDC 0xD6）
         g_ddcOff = g_ddcOff ? 0 : 1;
         RegPut(L"DdcScreenOff", g_ddcOff);
         InvalidateRect(hwnd, nullptr, FALSE);

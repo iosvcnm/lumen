@@ -51,8 +51,8 @@ inline constexpr const wchar_t* kCfgKey     = L"Software\\lumen";
 #define WM_NAMES   (WM_APP + 6)
 #define WM_UPDATE  (WM_APP + 7)   // wParam = new tag string (heap, receiver frees)
 #define WM_DIM     (WM_APP + 8)   // wParam = dev string (heap), lParam = 遮罩黑度 0-85
-#define WM_WLCAL   (WM_APP + 9)   // wParam = 标定得到的滑条最大白电平（0 = 失败）
 #define WM_BADGEOPEN (WM_APP + 10)  // 双击任务栏贴片：打开主面板（低级鼠标钩子投递）
+#define WM_AUTOGAMMA (WM_APP + 11)  // HDR 下 DDC 被锁，已自动启用软件调光：弹托盘提示
 
 // Timer ID（同一窗口内不重号；不同窗口可各自用同号）：原来全是裸数字，收进枚举防撞号
 enum {
@@ -70,7 +70,7 @@ enum {
     TMR_WAKE_REPLAY  = 13,  // g_msg 700ms：唤醒/屏保退出后延迟重放亮度
 };
 
-#define APP_VERSION L"1.5.1"
+#define APP_VERSION L"1.5.2"
 
 #define HK_UP     9001
 #define HK_DOWN   9002
@@ -156,6 +156,8 @@ extern std::wstring g_cfgSel;
 extern int g_val;
 extern bool g_dark;
 extern std::atomic<bool> g_fail;
+extern std::atomic<bool> g_failDdc;   // 失败来自 DDC 通路（区分内置屏 WMI 失败）
+extern bool g_gammaEngaged;           // 自动模式已被 HDR 下 DDC 锁定触发（运行时状态，不落盘）
 extern int g_cfgAuto, g_cfgDelay, g_cfgTheme, g_cfgStart;
 extern int g_idleDim;             // 静止自动降暗开关（注册表 IdleDim，默认开）
 extern int g_idleDimMin;          // 触发降暗的无操作分钟数（1–60，默认 2）
@@ -219,18 +221,15 @@ extern int g_wheelTray, g_wheelPanel;
 extern int g_keyBright;
 extern int g_ddcOff;
 extern unsigned long long g_lastKeyTick;
-extern int g_gammaDim;
-extern std::atomic<float> g_baseL;
+extern int g_gammaDim;                // 软件调光：0 关 / 1 始终开启 / 2 HDR 下自动
+// 软件调光当前是否生效：始终开启，或自动模式下已被触发
+inline bool GammaActive(){ return g_gammaDim == 1 || (g_gammaDim == 2 && g_gammaEngaged); }
 extern DWORD g_dispChangeTick;
 extern DWORD g_saverTick;
 extern DWORD g_saverInputBase;
 extern std::atomic<bool> g_gammaDead;
 extern std::atomic<bool> g_hdrAny;
 extern std::atomic<ULONG> g_hdrAnyWl;
-extern POINT g_iconPt;
-extern bool g_iconHover;
-extern bool g_calibrating;
-extern int g_wlMax;
 extern int g_cfgBadge;
 extern HWND g_badge;
 extern HWND g_badgeInfo;
@@ -333,6 +332,8 @@ static const int BADGE_HL = 30;
     X(S_GENERICFMT, L"通用外接显示器 %d", L"Generic monitor %d") \
     X(S_HINT, L"点击切换显示器", L"Click to switch monitor") \
     X(S_FAIL, L"写入失败：检查 DDC/CI", L"Write failed: check DDC/CI") \
+    X(S_FAILHDR, L"HDR 下 DDC 亮度被固件锁定 · 可在「设置 → 亮度与显示」开启软件调光", L"DDC locked under HDR · enable Software dimming in Settings") \
+    X(S_AUTOGAMMA, L"HDR 下 DDC 亮度被固件锁定，已自动启用「软件调光」，可在设置中关闭", L"DDC locked under HDR - Software dimming enabled automatically (change in Settings)") \
     X(S_BACK, L"←  返回", L"←  Back") \
     X(S_SETTINGS, L"设置", L"Settings") \
     X(S_AUTOSTART, L"开机自启", L"Start with Windows") \
@@ -356,7 +357,10 @@ static const int BADGE_HL = 30;
     X(S_BRIGHTDN, L"亮度 -10", L"Brightness -10") \
     X(S_EXIT, L"退出 lumen", L"Exit lumen") \
     X(S_LANG, L"语言", L"Language") \
-    X(S_GAMMA, L"软件调光（HDR 显示器用）", L"Software dimming (for HDR monitors)") \
+    X(S_GAMMA, L"软件调光", L"Software dimming") \
+    X(S_GM_OFF, L"关", L"Off") \
+    X(S_GM_AUTO, L"HDR 下自动", L"Auto under HDR") \
+    X(S_GM_ALWAYS, L"始终开启", L"Always on") \
     X(S_OCCUPFMT, L"%ls %ls：组合被占用", L"%ls %ls: combo occupied") \
     X(S_UPDATEFMT, L"lumen 有新版本 %ls\nhttps://github.com/iosvcnm/lumen/releases/latest", L"lumen %ls is available\nhttps://github.com/iosvcnm/lumen/releases/latest") \
     X(S_HDR, L" · HDR", L" · HDR") \
@@ -368,12 +372,6 @@ static const int BADGE_HL = 30;
     X(S_KEYBRIGHT, L"键盘亮度键（亮度 +/−）", L"Keyboard brightness keys") \
     X(S_RESTOFF, L"屏幕已关闭", L"Screen is off") \
     X(S_RESTON, L"屏幕已恢复", L"Screen restored") \
-    X(S_CAL, L"标定 HDR 基准亮度", L"Calibrate HDR base brightness") \
-    X(S_CALDONE, L"标定完成：基准 %lu", L"Calibration done: base %lu") \
-    X(S_CALFAIL, L"标定失败：请先拖动「SDR 内容亮度」滑条", L"Calibration failed: drag the SDR content brightness slider") \
-    X(S_CALIB, L"校准滚轮图标位置", L"Calibrate wheel icon position") \
-    X(S_CALIBHINT, L"请点击任务栏上的 lumen 图标", L"Click the lumen icon on the taskbar") \
-    X(S_CALDONE2, L"已记录滚轮位置 (%d,%d)", L"Wheel position recorded (%d,%d)") \
     X(S_OFFPG, L"单屏偏移", L"Per-screen offset") \
     X(S_OFFHINT, L"只影响「全部显示器」同步；单屏直接调节不偏移", L"Sync offset applies to All-monitors only") \
     X(S_OFFRESET, L"全部归零", L"Reset all") \
@@ -569,6 +567,7 @@ float SetMouseRowY(int i);
 float SetAdvRowY(int i);
 RectF SetToggleRect(int i);
 RectF SetAdvToggleRect(int i);
+RectF SetGammaValueRect();   // 软件调光三态值胶囊：唯一的点击命中区
 RectF SetTimeValueRect(int i);
 RectF SetTimeMinusRect(int i);
 RectF SetTimePlusRect(int i);
@@ -596,8 +595,6 @@ RectF SetLangValueRect();
 RectF SetFontValueRect();
 RectF SetFontMinusRect();
 RectF SetFontPlusRect();
-RectF SetCalWLRect();
-RectF SetCalWheelRect();
 RectF GithubCardRect();
 RectF GithubBtnRect();
 int SubScrollMax();
@@ -653,8 +650,6 @@ bool IconRect(RECT* rc);
 void RemoveTray();
 void ShowPanel();
 void TogglePanel();
-void DoCalWL();
-void DoCalWheel();
 void DoGammaToggle();
 void ShowMenu();
 bool TaskbarIsDark();
@@ -683,7 +678,6 @@ void BadgeApplyEnabled();
 bool HostIsPublic(const wchar_t* host);
 bool TagNewer(const wchar_t* tag);
 DWORD WINAPI CheckUpdateTh(LPVOID);
-DWORD WINAPI CalWLThread(LPVOID);
 LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp);
 void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG, LONG, DWORD, DWORD);
 void RampPost(int pct);

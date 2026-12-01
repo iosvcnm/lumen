@@ -730,11 +730,7 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
             for (auto& mm : g_mons) if (mm.hdr && mm.sdrwl) { wl = mm.sdrwl; break; }
             if (!wl) wl = g_hdrAnyWl.load();   // 屏被丢弃时仍显示真实白电平，不再显示 0
         }
-        // 标定值只作参考刻度：显示「当前白电平 / 标定最大白电平」，不再参与亮度换算
-        if (g_wlMax >= 1500)
-            swprintf(hb2, 96, L"Windows 白电平 %lu/%d · lumen 调光 %d%%", wl, g_wlMax, g_val);
-        else
-            swprintf(hb2, 96, L"Windows 白电平 %lu · lumen 调光 %d%%", wl, g_val);
+        swprintf(hb2, 96, L"Windows 白电平 %lu · lumen 调光 %d%%", wl, g_val);
         g.DrawString(hb2, -1, &fh, RectF(0, HINT_Y, (float)W, 16), &sf, &hb);
     } else {
         g.DrawString(tr(S_HINT), -1, &fh, RectF(0, HINT_Y, (float)W, 16), &sf, &hb);
@@ -777,7 +773,9 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
     if (g_fail) {
         SolidBrush rb(g_pal.danger);
         Font fr(L"Microsoft YaHei UI", FS(9.f), FontStyleRegular, UnitPixel);
-        g.DrawString(tr(S_FAIL), -1, &fr, RectF(0, (float)H - 18, (float)W, 14), &sf, &rb);
+        // HDR 下 DDC 亮度被固件锁定时，直接指向设置页的软件调光，而不是让用户去查 DDC/CI
+        const wchar_t* msg = (g_hdrAny.load() && g_failDdc.load()) ? tr(S_FAILHDR) : tr(S_FAIL);
+        g.DrawString(msg, -1, &fr, RectF(0, (float)H - 18, (float)W, 14), &sf, &rb);
     }
 
     if (g_menuOpen) DrawMonitorMenu(g, W, H);

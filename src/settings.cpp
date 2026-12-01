@@ -24,8 +24,8 @@ void RefreshSetLayout(){
     // 「关于」body 高度 = 卡片上方 8px 呼吸 + GitHub 卡片（两行入口已移除）
     // 视觉顺序：通用(0) / 快捷键(1) / 鼠标与键盘(2) / 亮度与显示(4) / 关于(3)
     // 折叠位语义不变（bit3=关于、bit4=亮度），只改 Y 分配顺序；已保存的 SetFold 全部兼容
-    static const float bodyH[5] = { 4 * SET_ROW, 3 * SET_HKROW, 4 * SET_ROW,
-                                    8.f + GH_CARD_H, 9 * SET_ROW };
+    static const float bodyH[5] = { 4 * SET_ROW, 3 * SET_HKROW, 3 * SET_ROW,
+                                    8.f + GH_CARD_H, 8 * SET_ROW };
     static const int visOrder[5] = { 0, 1, 2, 4, 3 };   // 视觉位置 → 组 ID
     float y = 104.f;                       // 首组标题（页首分隔线 y=96 下方）
     for (int vp = 0; vp < 5; ++vp) {
@@ -59,6 +59,7 @@ float SetAdvRowY(int i){ return g_setLay.bodyY[4] + i * SET_ROW; }
 RectF  SetToggleRect(int i){ return RectF(SET_R - 44.f, SetRowY(i) - 4.f, 44.f, 24.f); }
 
 RectF  SetAdvToggleRect(int i){ return RectF(SET_R - 44.f, SetAdvRowY(i) - 4.f, 44.f, 24.f); }
+RectF  SetGammaValueRect(){ return RectF(SET_R - 126.f, SetAdvRowY(6) - 5.f, 126.f, 28.f); }
 
 RectF  SetTimeValueRect(int i){ return RectF(96.f,  SetAdvRowY(i+1) - 6.f, 48.f, 28.f); }
 
@@ -114,9 +115,7 @@ RectF  SetFontMinusRect(){ return RectF(312.f, SetRowY(2) - 6.f, 30.f, 30.f); }
 
 RectF  SetFontPlusRect(){ return RectF(344.f, SetRowY(2) - 6.f, 30.f, 30.f); }
 
-RectF  SetCalWLRect(){ return RectF(SET_L - 8.f, SetAdvRowY(7) - 6.f, SET_R - SET_L + 16.f, 34.f); }
 
-RectF  SetCalWheelRect(){ return RectF(SET_L - 8.f, SetMouseRowY(3) - 6.f, SET_R - SET_L + 16.f, 34.f); }
 
 RectF  GithubCardRect(){ return RectF(SET_L - 8.f, g_setLay.ghY, SET_R - SET_L + 16.f, GH_CARD_H); }
 
@@ -384,15 +383,22 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
         MiniButton(g, sp.X, sp.Y, true);
 
         // 第 7 行：软件调光（HDR 显示器用，自托盘迁入）
+        // 第 7 行：软件调光（值胶囊点击循环：关 → HDR 下自动 → 始终开启；自动态在 HDR 关闭后自动回退）
         g.DrawString(tr(S_GAMMA), -1, &fl, PointF(SET_L, SetAdvRowY(6)), &tb);
-        ToggleTrack(g, SetAdvToggleRect(6).X, SetAdvToggleRect(6).Y, g_gammaDim != 0, g_dark);
+        {
+            RectF vr = SetGammaValueRect();
+            GraphicsPath vp;
+            RoundRect(vp, vr, 13.f);
+            SolidBrush vb(g_pal.pill);
+            g.FillPath(&vb, &vp);
+            const wchar_t* gv = (g_gammaDim == 0) ? tr(S_GM_OFF)
+                              : (g_gammaDim == 2) ? tr(S_GM_AUTO) : tr(S_GM_ALWAYS);
+            g.DrawString(gv, -1, &fv13, vr, &cen, &tb);
+        }
 
-        // 第 8 行：标定 HDR 基准亮度（整行点击，气泡报结果）
-        g.DrawString(tr(S_CAL), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
-
-        // 第 9 行：精确熄屏（DDC 0xD6），默认关——MStar 方案显示器有永久损坏 OSD 的已知固件缺陷
-        g.DrawString(tr(S_DDCKILL), -1, &fl, PointF(SET_L, SetAdvRowY(8)), &tb);
-        ToggleTrack(g, SetAdvToggleRect(8).X, SetAdvToggleRect(8).Y, g_ddcOff != 0, g_dark);
+        // 第 8 行：精确熄屏（DDC 0xD6），默认关——MStar 方案显示器有永久损坏 OSD 的已知固件缺陷
+        g.DrawString(tr(S_DDCKILL), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
+        ToggleTrack(g, SetAdvToggleRect(7).X, SetAdvToggleRect(7).Y, g_ddcOff != 0, g_dark);
 
         // 第 1 行（紧跟按时调节）：静止自动降暗开关
         ToggleTrack(g, SetAdvToggleRect(1).X, SetAdvToggleRect(1).Y, g_idleDim != 0, g_dark);
@@ -442,7 +448,6 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
         ToggleTrack(g, SetMouseToggleRect(1).X, SetMouseToggleRect(1).Y, g_wheelPanel != 0, g_dark);
         g.DrawString(tr(S_KEYBRIGHT), -1, &fl, PointF(SET_L, SetMouseRowY(2)), &tb);
         ToggleTrack(g, SetMouseToggleRect(2).X, SetMouseToggleRect(2).Y, g_keyBright != 0, g_dark);
-        g.DrawString(tr(S_CALIB), -1, &fl, PointF(SET_L, SetMouseRowY(3)), &tb);   // 整行点击，自托盘迁入
     }
 
     if (g_setFold & 8) {   // 关于：GitHub 卡片（仅展开时显示，点击按钮打开项目主页）

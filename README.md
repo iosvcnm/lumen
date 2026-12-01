@@ -3,7 +3,7 @@
 
 <p><strong>原生 Windows 亮度控制 · DDC/CI + WMI 混合通路 · HDR 可用软件调光兜底</strong></p>
 
-<a href="https://github.com/iosvcnm/lumen/releases/latest"><img src="https://img.shields.io/badge/release-v1.5.1-2B394D?style=for-the-badge&logo=github&logoColor=white" alt="release v1.5.1" /></a>
+<a href="https://github.com/iosvcnm/lumen/releases/latest"><img src="https://img.shields.io/badge/release-v1.5.2-2B394D?style=for-the-badge&logo=github&logoColor=white" alt="release v1.5.2" /></a>
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/iosvcnm/lumen)
 [![Language](https://img.shields.io/badge/C%2B%2B-Win32%20%2B%20GDI%2B-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](https://github.com/iosvcnm/lumen)
@@ -33,7 +33,7 @@ Windows 把亮度藏在显示器的 OSD 菜单里：外接屏要走 DDC/CI，内
 - **熄屏** — 默认系统休眠（`SC_MONITORPOWER`，对显示器无风险）；设置页「精确熄屏（DDC 0xD6）」开启后可只关单屏 —— **MStar 方案显示器请先看下方警告**
 - **多种调节方式** — 面板旋钮、托盘 / 面板滚轮、全局快捷键、键盘亮度键（HID）
 - **任务栏数值贴片**（可选）— 无底框的日 / 夜小图标（跟随浅色 / 深色主题翻面），悬停出现半透明选中框，上方显示带半透明圆角框的设备名与当前亮度，滚轮调节，双击打开面板
-- **设置页** — 5 个折叠分组（通用 / 全局快捷键 / 鼠标与键盘 / 亮度与显示 / 关于）+ 页内滚动（滚轮每档 104 px）、中英双语、字体大小 90–110%、软件调光 / 标定 / 校准集中管理
+- **设置页** — 5 个折叠分组（通用 / 全局快捷键 / 鼠标与键盘 / 亮度与显示 / 关于）+ 页内滚动（滚轮每档 104 px）、中英双语、字体大小 90–110%、软件调光集中管理
 - **全局快捷键可取消绑定** — 键帽或「修改」按钮进入录制，按 `Esc` 解除绑定并释放系统热键；点键帽可重新录制
 - **新拟物双主题** — 浅色陶瓷白 / 深色曜石金，实时跟随系统或手动切换；静态层缓存 + 动态层局部重绘 + 2× 超采样抗锯齿
 - **记忆** — 显示器选择、面板与 OSD 位置、每台屏亮度、分组折叠
@@ -66,7 +66,7 @@ lumen 的「熄屏」按钮通过 DDC/CI `VCP 0xD6` 电源命令关闭显示器�
 | `ThemeMode` | 0 跟随系统 / 1 浅色 / 2 深色 |
 | `Lang` | 0 跟随系统 / 1 中文 / 2 English |
 | `FontPct` | 界面字体大小：90–110%（默认 100） |
-| `GammaDim` | 软件调光（HDR 显示器用） |
+| `GammaDim` | 软件调光模式：`0` 关 / `1` 始终开启 / `2` HDR 下自动（默认） |
 | `DdcScreenOff` | 精确熄屏（DDC 0xD6）开关，默认 0 |
 | `IdleDim` | 静止自动降暗开关：0 关闭 / 1 开启（默认） |
 | `IdleDimMin` | 触发降暗的无操作分钟数：1–60，默认 2 |
@@ -75,7 +75,7 @@ lumen 的「熄屏」按钮通过 DDC/CI `VCP 0xD6` 电源命令关闭显示器�
 | `WheelTray` / `WheelPanel` | 托盘图标 / 面板打开时的滚轮调节开关 |
 | `TaskbarBadge` | 任务栏数值贴片开关（0/1，默认 0） |
 
-其余记忆项（亮度 `Last_<屏>`、面板与 OSD 位置 `PanelX/Y` `OsdX/Y`、分组折叠 `SetFold`、单屏偏移 `Off_<屏>`、HDR 标定 `WlMax`、托盘图标坐标 `TrayX/Y` 等）由程序自动维护。
+其余记忆项（亮度 `Last_<屏>`、面板与 OSD 位置 `PanelX/Y` `OsdX/Y`、分组折叠 `SetFold`、单屏偏移 `Off_<屏>` 等）由程序自动维护。
 
 ## 构建
 
@@ -91,7 +91,7 @@ build.bat
 
 - 显示器 OSD 菜单里必须开启 DDC/CI，否则该屏不可控。
 - 内置屏 WMI 写入约 0.5–1 s，「全部显示器」同步会随之变慢，UI 不受影响。
-- HDR 开 / 关后数秒内 DDC/CI 短暂失联（固件行为）：程序带看门狗与冷却自愈，期间建议用「软件调光」。
+- HDR 开 / 关后数秒内 DDC/CI 短暂失联（固件行为）：程序带看门狗与冷却自愈。「软件调光」默认「HDR 下自动」——HDR 开启且 DDC 亮度被固件锁定时自动接管，关闭 HDR 后自动回退 DDC 背光；也可手动设为「始终开启」或「关」。
 - 熄屏默认走系统休眠（对显示器无风险）；「精确熄屏（DDC 0xD6）」开启后见上方 KTC / MStar 警告。
 - 程序以 `asInvoker` 运行；前台是管理员窗口时，全局热键受 UIPI 限制。
 - 任务栏贴片跟随任务栏显隐：任务栏设为「自动隐藏」时，贴片只在任务栏升起时出现。
