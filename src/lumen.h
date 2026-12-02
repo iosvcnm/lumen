@@ -172,6 +172,7 @@ bool SetSdrWhiteNits(const std::wstring& dev, int nits);
 bool SdrWhiteDim(const std::wstring& dev, int pct);
 void CaptureSdrAnchors();
 void RestoreSdrWhiteAll();
+bool SyncSdrAnchors();   // 用户直接拖 Windows「SDR 内容亮度」滑条 → 采纳为新锚点
 extern int g_cfgAuto, g_cfgDelay, g_cfgTheme, g_cfgStart;
 extern int g_idleDim;             // 静止自动降暗开关（注册表 IdleDim，默认开）
 extern int g_idleDimMin;          // 触发降暗的无操作分钟数（1–60，默认 2）

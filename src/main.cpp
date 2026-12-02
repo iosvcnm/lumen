@@ -509,6 +509,7 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
     if (wp == TMR_HDR_POLL) {
         bool changed = RefreshHdrFlags(g_mons);
         if (AutoGammaSync()) changed = true;   // HDR 开 → 接管软件调光；HDR 关 → 回退 DDC
+        if (SyncSdrAnchors()) changed = true;  // 用户拖了 Windows SDR 滑条 → 采纳为新锚点，百分比回 100
         if (changed && g_hwnd)
             InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
     }

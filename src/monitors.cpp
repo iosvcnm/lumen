@@ -298,6 +298,32 @@ void CaptureSdrAnchors(){
     }
 }
 
+// 用户直接拖 Windows「SDR 内容亮度」滑条：当前值 ≠ 我们上次写入的值 → 视为新的基准亮度。
+// 采纳为新锚点，lumen 百分比回到 100%：滑条 = 基准，lumen = 相对基准的调暗比例。
+bool SyncSdrAnchors(){
+    if (!g_gammaEngaged) return false;
+    bool changed = false;
+    for (auto& kv : g_sdrTargets) {
+        std::wstring key = MonKeyOf(kv.first);
+        if (key.empty()) continue;
+        int cur = GetSdrWhiteNits(kv.first);
+        int last = RegGet((L"SdrLast_" + key).c_str(), 0);
+        if (cur <= 0 || last <= 0 || cur == last) continue;
+        kv.second.anchorNits = cur;
+        RegPut((L"SdrAnchor_" + key).c_str(), cur);
+        RegPut((L"SdrLast_" + key).c_str(), cur);
+        for (auto& m : g_mons)
+            if (m.dev == kv.first) { m.pct = 100; RegPut((L"Last_" + m.key).c_str(), 100); }
+        changed = true;
+    }
+    if (changed) {
+        int sum = 0, n = 0;
+        for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
+        if (n) g_val = sum / n;
+    }
+    return changed;
+}
+
 void RestoreSdrWhiteAll(){
     for (auto& kv : g_sdrTargets)
         if (kv.second.anchorNits > 0) SetSdrWhiteNits(kv.first, kv.second.anchorNits);
