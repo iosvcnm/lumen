@@ -17,6 +17,7 @@
 #include <ws2tcpip.h>
 
 #include <vector>
+#include <map>
 #include <string>
 #include <thread>
 #include <mutex>
@@ -68,6 +69,7 @@ enum {
     TMR_SAVER        = 11,  // g_msg 1s：屏保退出轮询
     TMR_IDLE         = 12,  // g_msg 1s：静止自动降暗巡检（勿挂 16ms 快循环——v1.5.0 曾把小时当 16ms 计）
     TMR_WAKE_REPLAY  = 13,  // g_msg 700ms：唤醒/屏保退出后延迟重放亮度
+    TMR_RESCAN       = 14,  // g_msg 3.5s：显示变化后补一次扫描（切换窗口内不读 DDC，之后拿真实状态）
 };
 
 #define APP_VERSION L"1.5.2"
@@ -158,6 +160,18 @@ extern bool g_dark;
 extern std::atomic<bool> g_fail;
 extern std::atomic<bool> g_failDdc;   // 失败来自 DDC 通路（区分内置屏 WMI 失败）
 extern bool g_gammaEngaged;           // 自动模式已被 HDR 下 DDC 锁定触发（运行时状态，不落盘）
+
+// HDR 下「真 SDR 调光」：用未公开的 DisplayConfigSetDeviceInfo(SET_SDR_WHITE_LEVEL=0xFFFFFFEE)
+// 直接改显示器 SDR 白电平（Twinkle Tray 同路径，无需管理员、不写注册表）。
+// 以接管时的白电平为 100% 锚点按比例调低；HDR 关闭/退出时还原锚点。
+struct SdrTarget { LUID adapter; UINT32 id; int anchorNits; };
+extern std::map<std::wstring, SdrTarget> g_sdrTargets;
+extern std::atomic<bool> g_sdrUsed;      // 最近一次写入是否走了 SDR 白电平通路（诊断用）
+int  GetSdrWhiteNits(const std::wstring& dev);
+bool SetSdrWhiteNits(const std::wstring& dev, int nits);
+bool SdrWhiteDim(const std::wstring& dev, int pct);
+void CaptureSdrAnchors();
+void RestoreSdrWhiteAll();
 extern int g_cfgAuto, g_cfgDelay, g_cfgTheme, g_cfgStart;
 extern int g_idleDim;             // 静止自动降暗开关（注册表 IdleDim，默认开）
 extern int g_idleDimMin;          // 触发降暗的无操作分钟数（1–60，默认 2）

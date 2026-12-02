@@ -225,6 +225,84 @@ std::wstring MonitorKey(const wchar_t* dev){
     return dev;
 }
 
+// ---- HDR 下「真 SDR 调光」（未公开 API，Twinkle Tray 同路径）----
+// GET_SDR_WHITE_LEVEL=11 读；SET 用 type 0xFFFFFFEE（-18）+ {SDRWhiteLevel, finalValue=1}。
+// 数值 = 尼特 × 1000 / 80；Windows 滑条范围约 80–480 尼特，按 4 尼特步进。
+
+int GetSdrWhiteNits(const std::wstring& dev){
+    auto it = g_sdrTargets.find(dev);
+    if (it == g_sdrTargets.end()) return 0;
+    struct WLQ { DISPLAYCONFIG_DEVICE_INFO_HEADER header; ULONG SDRWhiteLevel; } q{};
+    q.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+    q.header.size = sizeof(q);
+    q.header.adapterId = it->second.adapter;
+    q.header.id = it->second.id;
+    if (DisplayConfigGetDeviceInfo(&q.header) != ERROR_SUCCESS || !q.SDRWhiteLevel) return 0;
+    return (int)(q.SDRWhiteLevel * 80 / 1000);
+}
+
+static int NormNits(int nits){
+    nits = std::max(80, std::min(480, nits));
+    return ((nits + 3) / 4) * 4;                // 系统按 4 尼特步进
+}
+
+static std::wstring MonKeyOf(const std::wstring& dev){
+    for (auto& m : g_mons) if (m.dev == dev) return m.key;
+    return L"";
+}
+
+bool SetSdrWhiteNits(const std::wstring& dev, int nits){
+    auto it = g_sdrTargets.find(dev);
+    if (it == g_sdrTargets.end()) return false;
+    nits = NormNits(nits);
+    struct WLS { DISPLAYCONFIG_DEVICE_INFO_HEADER header; unsigned int SDRWhiteLevel; unsigned char finalValue; } s{};
+    s.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)0xFFFFFFEE;
+    s.header.size = sizeof(s);
+    s.header.adapterId = it->second.adapter;
+    s.header.id = it->second.id;
+    s.SDRWhiteLevel = (unsigned int)nits * 1000 / 80;
+    s.finalValue = 1;
+    return DisplayConfigSetDeviceInfo(&s.header) == ERROR_SUCCESS;
+}
+
+bool SdrWhiteDim(const std::wstring& dev, int pct){
+    auto it = g_sdrTargets.find(dev);
+    if (it == g_sdrTargets.end()) return false;
+    if (it->second.anchorNits <= 0) {
+        int cur = GetSdrWhiteNits(dev);
+        it->second.anchorNits = cur > 0 ? cur : 200;
+    }
+    int nits = it->second.anchorNits;
+    if (pct < 100) nits = (it->second.anchorNits * pct + 50) / 100;
+    int applied = NormNits(nits);
+    if (!SetSdrWhiteNits(dev, nits)) return false;
+    g_sdrUsed.store(true);
+    std::wstring key = MonKeyOf(dev);
+    if (!key.empty()) RegPut((L"SdrLast_" + key).c_str(), applied);   // 记录我们写入的值，供下次接管判断
+    if (g_msg) PostMessageW(g_msg, WM_DIM, (WPARAM)_wcsdup(dev.c_str()), 0);   // 清掉可能残留的遮罩
+    return true;
+}
+
+void CaptureSdrAnchors(){
+    // Windows 会记住最后写入的白电平（HDR 关闭时无法还原：SDR 下 SET 不支持）。
+    // 因此锚点必须持久化：若当前值 == 上次我们写入的值，说明用户没动滑条，沿用原锚点，
+    // 否则视为用户自己调了滑条，以当前值为新锚点。
+    for (auto& kv : g_sdrTargets) {
+        int cur = GetSdrWhiteNits(kv.first);
+        if (cur <= 0) continue;
+        std::wstring key = MonKeyOf(kv.first);
+        int anchorReg = key.empty() ? 0 : RegGet((L"SdrAnchor_" + key).c_str(), 0);
+        int last     = key.empty() ? 0 : RegGet((L"SdrLast_" + key).c_str(), 0);
+        kv.second.anchorNits = (anchorReg > 0 && last > 0 && cur == last) ? anchorReg : cur;
+        if (!key.empty()) RegPut((L"SdrAnchor_" + key).c_str(), kv.second.anchorNits);
+    }
+}
+
+void RestoreSdrWhiteAll(){
+    for (auto& kv : g_sdrTargets)
+        if (kv.second.anchorNits > 0) SetSdrWhiteNits(kv.first, kv.second.anchorNits);
+}
+
 std::vector<Mon> Scan(){
     std::vector<HMONITOR> hs;
     EnumDisplayMonitors(nullptr, nullptr, MonEnum, (LPARAM)&hs);
@@ -249,7 +327,8 @@ std::vector<Mon> Scan(){
             DWORD mn = 0, cur = 0, mx = 0;
             bool ok;
             if (changeWindow) {
-                ok = RegGet((L"Last_" + MonitorKey(mi.szDevice)).c_str(), -1) >= 0;
+                ok = true;   // 切换窗口内不做阻塞回读：先按可调处理，TMR_RESCAN 再用真实 DDC 状态修正
+                             // （旧逻辑按 Last_ 记忆判定，新装/键变化时会把屏误判为「0 台可控」）
             } else {
                 ok = GetMonitorBrightness(arr.v[i].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn;
             }
@@ -568,6 +647,13 @@ void OverlayPrune(){
 
 bool WriteOne(const std::wstring& dev, int pct, unsigned delayMs){
     if (GammaActive() && dev != L"WMI") {      // 软件调光：gamma + 遮罩替代 DDC（HDR 固件锁亮度时用）
+        // HDR 下优先「真 SDR 调光」：直接写显示器 SDR 白电平（不发灰、不掉对比），
+        // 成功则不再走 gamma/遮罩；失败（旧系统/驱动不支持）回退原 gamma 通路
+        if (g_hdrAny.load() && SdrWhiteDim(dev, pct)) {
+            if (delayMs) Sleep(delayMs);
+            return true;
+        }
+        g_sdrUsed.store(false);
         float scale = 1.f;
         int dim = 0;
         ComputeDim(pct, &scale, &dim);          // 白电平补偿：pct = 总亮度（Windows 基准无关）
@@ -852,6 +938,22 @@ bool RefreshHdrFlags(std::vector<Mon>& mons){
         }
         hdrOf[src.viewGdiDeviceName] = hdr;
         wlOf[src.viewGdiDeviceName] = wl;
+        {
+            // 记录 SDR 白电平写入目标（adapter/target）；锚点只在首次拿到真实值时填，
+            // 之后由 CaptureSdrAnchors 在接管时刷新
+            SdrTarget t{};
+            t.adapter = paths[i].targetInfo.adapterId;
+            t.id = paths[i].targetInfo.id;
+            auto it = g_sdrTargets.find(src.viewGdiDeviceName);
+            if (it == g_sdrTargets.end()) {
+                t.anchorNits = wl ? (int)(wl * 80 / 1000) : 0;
+                g_sdrTargets[src.viewGdiDeviceName] = t;
+            } else {
+                it->second.adapter = t.adapter;
+                it->second.id = t.id;
+                if (it->second.anchorNits <= 0 && wl) it->second.anchorNits = (int)(wl * 80 / 1000);
+            }
+        }
         if (hdr) {
             anyHdr = true;
             if (!anyWl && wl) anyWl = wl;
@@ -1137,8 +1239,9 @@ void CopyDiagnostics(){
              HotkeyText(g_hkDownMod, g_hkDownVk).c_str(),
              HotkeyText(g_hkShowMod, g_hkShowVk).c_str());
     t += b;
-    swprintf(b, 320, L"\r\nhdrAny=%d hdrAnyWl=%lu gammaDead=%d",
-             g_hdrAny.load() ? 1 : 0, g_hdrAnyWl.load(), g_gammaDead.load() ? 1 : 0);
+    swprintf(b, 320, L"\r\nhdrAny=%d hdrAnyWl=%lu gammaDead=%d sdrTargets=%d sdrUsed=%d",
+             g_hdrAny.load() ? 1 : 0, g_hdrAnyWl.load(), g_gammaDead.load() ? 1 : 0,
+             (int)g_sdrTargets.size(), g_sdrUsed.load() ? 1 : 0);
     t += b;
     for (auto& m : g_mons) {
         swprintf(b, 320, L"\r\nmonitor: %ls | key=%ls | dev=%ls | gdi=%ls | ctrl=%d pct=%d hdr=%d wl=%lu",

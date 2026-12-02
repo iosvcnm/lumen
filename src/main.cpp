@@ -141,6 +141,7 @@ static bool AutoGammaSync(){
     if (g_hdrAny.load() && g_gammaDim == 2 && !g_gammaEngaged) {
         g_gammaEngaged = true;
         g_gammaDead.store(false);
+        CaptureSdrAnchors();                   // 以当前 SDR 白电平为 100% 锚点
         Post(g_val);
         static bool told = false;              // 气泡每个进程只提示一次，避免频繁切 HDR 时打扰
         if (!told && g_msg) { told = true; PostMessageW(g_msg, WM_AUTOGAMMA, 0, 0); }
@@ -148,6 +149,7 @@ static bool AutoGammaSync(){
     }
     if (!g_hdrAny.load() && g_gammaEngaged) {
         g_gammaEngaged = false;
+        RestoreSdrWhiteAll();                  // 还原接管前的 SDR 白电平
         ResetGammaAll();
         OverlayCloseAll();
         Post(g_val);                           // 回 DDC 背光通路
@@ -164,7 +166,7 @@ void DoGammaToggle(){                        // 单键循环：关 → HDR 下�
     RegPut(L"GammaDim", g_gammaDim);
     bool active = GammaActive();
     if (active) g_gammaDead.store(false);          // 重新启用：给 gamma LUT 一次重新判定的机会
-    else { ResetGammaAll(); OverlayCloseAll(); }   // 待命/关闭：恢复原始 LUT 与遮罩
+    else { RestoreSdrWhiteAll(); ResetGammaAll(); OverlayCloseAll(); }   // 待命/关闭：还原 SDR 白电平、LUT 与遮罩
     if (active || wasActive) Post(g_val);          // 通路切换后按当前亮度重放
 }
 
@@ -486,6 +488,15 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
     }
+    if (wp == TMR_RESCAN) {                // 显示变化 3.5s 后：静默重扫，修正切换窗口内的可控性判定
+        KillTimer(g_msg, TMR_RESCAN);
+        g_mons = Scan();
+        ApplyNames(g_mons);
+        MatchSavedSelection();
+        OverlayPrune();
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
     if (wp == TMR_AUTO) ApplyAutoBrightness();
     if (wp == TMR_AUTO_RAMP) AutoRampTick();
     if (wp == TMR_SCROLL_ANIM) ScrollAnimTick();
@@ -534,6 +545,7 @@ void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
     MatchSavedSelection();
     AutoGammaSync();           // HDR 开/关与自动模式同步（HDR 切换常走这条路径）
     RestoreBrightness(true);   // 强制重放：Scan 在切换窗口内用记忆值，不能靠差值判断跳过
+    SetTimer(g_msg, TMR_RESCAN, 3500, nullptr);   // 窗口结束后用真实 DDC 状态修正可控性判定
     OverlayPrune();
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -550,6 +562,7 @@ void OnMsgClose(){
     }
     if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
     KillTimer(g_msg, TMR_FAST);
+    RestoreSdrWhiteAll();                  // 退出前还原 SDR 白电平（若接管过）
     BadgeDestroy();
     RemoveTray();
     PostQuitMessage(0);
