@@ -51,7 +51,7 @@ inline constexpr const wchar_t* kCfgKey     = L"Software\\lumen";
 #define WM_AUTOHIDE (WM_APP + 4)
 #define WM_NAMES   (WM_APP + 6)
 #define WM_UPDATE  (WM_APP + 7)   // wParam = new tag string (heap, receiver frees)
-#define WM_DIM     (WM_APP + 8)   // wParam = dev string (heap), lParam = 遮罩黑度 0-85
+#define WM_DIM     (WM_APP + 8)   // wParam = dev string (heap), lParam = 遮罩黑度 0-94
 #define WM_BADGEOPEN (WM_APP + 10)  // 双击任务栏贴片：打开主面板（低级鼠标钩子投递）
 #define WM_AUTOGAMMA (WM_APP + 11)  // HDR 下 DDC 被锁，已自动启用软件调光：弹托盘提示
 
@@ -167,6 +167,7 @@ extern bool g_gammaEngaged;           // 自动模式已被 HDR 下 DDC 锁定�
 struct SdrTarget { LUID adapter; UINT32 id; int anchorNits; };
 extern std::map<std::wstring, SdrTarget> g_sdrTargets;
 extern std::atomic<bool> g_sdrUsed;      // 最近一次写入是否走了 SDR 白电平通路（诊断用）
+extern std::atomic<bool> g_sdrOverlay;   // SDR 白电平已触底（80 尼特），剩余调光量由遮罩接管
 int  GetSdrWhiteNits(const std::wstring& dev);
 bool SetSdrWhiteNits(const std::wstring& dev, int nits);
 bool SdrWhiteDim(const std::wstring& dev, int pct);

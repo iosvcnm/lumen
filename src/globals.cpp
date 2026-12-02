@@ -103,6 +103,7 @@ int g_gammaDim = 2;   // 软件调光：0 关 / 1 始终开启 / 2 HDR 下自动
 bool g_gammaEngaged = false;    // 自动模式已被触发（运行时状态：HDR 关闭自动解除，不写注册表）
 std::map<std::wstring, SdrTarget> g_sdrTargets;   // 每个显示目标的 SDR 白电平锚点（RefreshHdrFlags 刷新）
 std::atomic<bool> g_sdrUsed{false};                 // 诊断：最近一次 HDR 写入是否走了 SDR 白电平
+std::atomic<bool> g_sdrOverlay{false};             // SDR 触底后遮罩补暗生效中
 DWORD g_dispChangeTick = 0;        // 最近一次显示模式切换（HDR 开关等）
 DWORD g_saverTick = 0;             // 屏保启动时刻（0 = 不在屏保/尚未确认退出）
 DWORD g_saverInputBase = 0;        // 进入屏保时的最后输入时间戳（用于判定退出）

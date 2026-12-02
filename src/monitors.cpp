@@ -272,14 +272,23 @@ bool SdrWhiteDim(const std::wstring& dev, int pct){
         int cur = GetSdrWhiteNits(dev);
         it->second.anchorNits = cur > 0 ? cur : 200;
     }
-    int nits = it->second.anchorNits;
-    if (pct < 100) nits = (it->second.anchorNits * pct + 50) / 100;
+    int anchor = it->second.anchorNits;
+    int floorPct = std::max(1, 80 * 100 / anchor);   // 触底档位：anchor × pct = 80 尼特（Windows 下限）
+    int nits, dim = 0;
+    if (pct >= floorPct) {
+        nits = (pct >= 100) ? anchor : (anchor * pct + 50) / 100;
+    } else {
+        // 触底后用遮罩继续压暗（夜间低亮度）：从触底点到 0% 线性加深，最深 94%（透光 6%）
+        nits = 80;
+        dim = 100 - pct * 100 / floorPct;
+    }
     int applied = NormNits(nits);
     if (!SetSdrWhiteNits(dev, nits)) return false;
     g_sdrUsed.store(true);
+    g_sdrOverlay.store(dim > 0);
     std::wstring key = MonKeyOf(dev);
     if (!key.empty()) RegPut((L"SdrLast_" + key).c_str(), applied);   // 记录我们写入的值，供下次接管判断
-    if (g_msg) PostMessageW(g_msg, WM_DIM, (WPARAM)_wcsdup(dev.c_str()), 0);   // 清掉可能残留的遮罩
+    if (g_msg) PostMessageW(g_msg, WM_DIM, (WPARAM)_wcsdup(dev.c_str()), (LPARAM)dim);
     return true;
 }
 
@@ -317,9 +326,10 @@ bool SyncSdrAnchors(){
         changed = true;
     }
     if (changed) {
-        int sum = 0, n = 0;
-        for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
-        if (n) g_val = sum / n;
+        // 采纳新锚点后必须重放：白电平已是用户拖到的值（再写等值），但触底遮罩/gamma
+        // 还停在旧百分比上——不重放就会「滑条拉亮了，画面仍被遮罩压暗」。
+        // Last_ 上面已更新，按记忆合并重放一次即可（顺带重算 g_val）。
+        RestoreBrightness(true);
     }
     return changed;
 }

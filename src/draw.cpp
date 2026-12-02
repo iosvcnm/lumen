@@ -730,7 +730,10 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
             for (auto& mm : g_mons) if (mm.hdr && mm.sdrwl) { wl = mm.sdrwl; break; }
             if (!wl) wl = g_hdrAnyWl.load();   // 屏被丢弃时仍显示真实白电平，不再显示 0
         }
-        swprintf(hb2, 96, L"Windows 白电平 %lu · lumen 调光 %d%%", wl, g_val);
+        if (g_gammaEngaged && g_sdrOverlay.load())
+            swprintf(hb2, 96, L"Windows 白电平 %lu · lumen 调光 %d%% · 遮罩补暗", wl, g_val);
+        else
+            swprintf(hb2, 96, L"Windows 白电平 %lu · lumen 调光 %d%%", wl, g_val);
         g.DrawString(hb2, -1, &fh, RectF(0, HINT_Y, (float)W, 16), &sf, &hb);
     } else {
         g.DrawString(tr(S_HINT), -1, &fh, RectF(0, HINT_Y, (float)W, 16), &sf, &hb);
