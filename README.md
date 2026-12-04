@@ -28,8 +28,8 @@
   - 支持自动亮度调节与闲置静默变暗（自动避开全屏视频与活跃会议），不弹窗、不抢占焦点。
   - Built-in adaptive brightness and silent idle screen dimming that stays out of the way during fullscreen playback or active meetings.
 - **零打扰后台更新检测 / Non-Intrusive Update Check**
-  - 后台静默检查新版本（24 小时冷却周期），无更新时界面 100% 保持原样；发现新版本时仅在「关于」栏与卡片处柔和提示，点击主面板右下角版本号亦可随时手动触发检查。
-  - Silently checks for updates in the background (24h cooldown) with zero UI clutter when up to date. Click the version number in the bottom-right corner anytime for a manual check.
+  - 后台静默检查新版本（24 小时冷却周期），无更新时界面 100% 保持原样；发现新版本时仅在「关于」栏与卡片处柔和提示，点击设置页右下角版本号亦可随时手动触发检查。
+  - Silently checks for updates in the background (24h cooldown) with zero UI clutter when up to date. Click the version number in the bottom-right corner of the settings page anytime for a manual check.
 - **极致轻量单文件 / Standalone & Lightweight**
   - 纯原生 Win32 C++ 编写，无需安装任何运行时依赖，单个可执行文件即可随开随用，常驻托盘内存占用极低。
   - Written in pure native Win32 C++ with zero external runtime dependencies—a single portable executable with minimal footprint.
@@ -42,7 +42,7 @@
 2. 双击直接运行，点击系统托盘图标即可呼出调节面板（支持通过设置开启「开机自启动」）。
 3. **快捷键与隐藏交互**：
    - 鼠标滚轮悬停在旋钮或托盘图标上可直接微调亮度。
-   - 点击主面板右下角版本号可跳过冷却时间立即检查更新。
+   - 点击设置页右下角版本号可跳过冷却时间立即检查更新。
 
 ---
 
