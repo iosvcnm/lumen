@@ -73,6 +73,7 @@ enum {
     TMR_IDLE         = 12,  // g_msg 1s：静止自动降暗巡检（勿挂 16ms 快循环——v1.5.0 曾把小时当 16ms 计）
     TMR_WAKE_REPLAY  = 13,  // g_msg 700ms：唤醒/屏保退出后延迟重放亮度
     TMR_RESCAN       = 14,  // g_msg 3.5s：显示变化后补一次扫描（切换窗口内不读 DDC，之后拿真实状态）
+    TMR_UPDATESPIN   = 15,  // 面板 16ms：卡片圆环检测按钮旋转动画（检查完成后自动停止）
 };
 
 #define APP_VERSION L"1.5.3"
@@ -203,6 +204,7 @@ extern bool g_wantSettings;
 extern int g_setFold;
 extern int g_setHeaderHover;
 extern bool g_ghHover;
+extern bool g_updateHover;              // 设置页卡片右下角圆环检测按钮悬停
 extern std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
 extern std::atomic<bool> g_updateChecking;
 extern UINT g_hkUpMod, g_hkUpVk;
@@ -707,6 +709,7 @@ RectF SetFontMinusRect();
 RectF SetFontPlusRect();
 RectF GithubCardRect();
 RectF GithubBtnRect();
+RectF UpdateCheckHitRect();
 RectF VersionHitRect(int H);
 int SubScrollMax();
 void ScrollTo(int ny);

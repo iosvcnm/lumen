@@ -266,6 +266,10 @@ RectF  GithubCardRect(){ return RectF(SET_L, g_setLay.ghY, SET_R - SET_L, GH_CAR
 
 RectF  GithubBtnRect(){ RectF c = GithubCardRect(); return RectF(c.X + (c.Width - GH_BTN_W) / 2, c.Y + 60.f, GH_BTN_W, GH_BTN_H); }
 
+static PointF UpdateCheckCenter(){ RectF c = GithubCardRect(); return PointF(c.X + c.Width - 20.f, c.Y + GH_CARD_H - 20.f); }
+
+RectF  UpdateCheckHitRect(){ PointF p = UpdateCheckCenter(); float h = 14.f; return RectF(p.X - h, p.Y - h, h * 2, h * 2); }
+
 RectF  VersionHitRect(int H){
     float y = (float)H - SET_FOOT_H + 8.f / UI_SCALE;
     return RectF(SET_R - 80.f, y, 80.f, 16.f / UI_SCALE);
@@ -367,6 +371,24 @@ void DrawGitHubMark(Graphics& g, float cx, float cy, float r, Color c){
     g.DrawArc(&p, cx + r*0.15f, cy + r*0.18f, r*1.55f, r*1.15f, 250, 105);
 }
 
+static void DrawRefreshIcon(Graphics& g, float cx, float cy, float r, Color c, float rotDeg){
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    Pen p(c, 1.5f);
+    p.SetStartCap(LineCapRound);
+    p.SetEndCap(LineCapRound);
+    g.DrawArc(&p, cx - r, cy - r, r * 2, r * 2, rotDeg, 300.f);   // 留 60° 缺口的环形箭头
+    float a0 = rotDeg * (float)PI / 180.f;                         // 缺口处箭头
+    float px = cx + r * (float)cos(a0), py = cy + r * (float)sin(a0);
+    float tx = -(float)sin(a0), ty = (float)cos(a0);
+    float nx = (float)cos(a0), ny = (float)sin(a0);
+    PointF tip = { px + 4.f * tx, py + 4.f * ty };
+    PointF b1  = { px - 0.5f * tx + 2.4f * nx, py - 0.5f * ty + 2.4f * ny };
+    PointF b2  = { px - 0.5f * tx - 2.4f * nx, py - 0.5f * ty - 2.4f * ny };
+    PointF tri[3] = { tip, b1, b2 };
+    SolidBrush bb(c);
+    g.FillPolygon(&bb, tri, 3);
+}
+
 void DrawGithubCard(Graphics& g){
     RectF card = GithubCardRect();
     GraphicsPath cp;
@@ -415,6 +437,22 @@ void DrawGithubCard(Graphics& g){
     cen.SetLineAlignment(StringAlignmentCenter);
     g.DrawString(b, -1, &fb,
                  RectF(markX + 15.f, btn.Y, btn.Width, btn.Height), &cen, &tb);
+
+    // 卡片右下角独立圆环检测按钮（与中央主按钮解耦）：闲置低对比描边、图标用次强调色保证可发现，悬停/检测中/有更新时提亮
+    PointF cc = UpdateCheckCenter();
+    float cr = 10.f;
+    bool checking = g_updateChecking.load();
+    Color circEdge = upd ? edge : g_pal.pillEdge;
+    Color circIcon = upd ? edge : g_pal.sub;
+    if (g_updateHover || checking) { circEdge = g_pal.prog; circIcon = g_pal.prog; }
+    GraphicsPath circ;
+    circ.AddEllipse(cc.X - cr, cc.Y - cr, cr * 2, cr * 2);
+    SolidBrush circFill(g_updateHover ? g_pal.pillHover : g_pal.pill);
+    g.FillPath(&circFill, &circ);
+    Pen circPen(circEdge, checking ? 1.4f : 1.f);
+    g.DrawPath(&circPen, &circ);
+    float rot = checking ? (float)((GetTickCount() / 15) % 360) : 0.f;
+    DrawRefreshIcon(g, cc.X, cc.Y, 6.f, circIcon, rot);
 }
 
 void DrawSubPageCard(Graphics& g, int W, int H){

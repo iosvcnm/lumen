@@ -593,6 +593,12 @@ LRESULT OnPanelMouseMove(HWND hwnd, LPARAM lp){
             TouchPageCache();            // hover 高亮画在内容缓存层，需重建
             InvalidateRect(hwnd, nullptr, FALSE);
         }
+        bool uh = (g_setFold & 8) && InRect(UpdateCheckHitRect(), x, sy);
+        if (uh != g_updateHover) {
+            g_updateHover = uh;
+            TouchPageCache();            // 圆环 hover 高亮同样画在内容缓存层
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
         return 0;
     }
     if (g_menuOpen) {
@@ -611,6 +617,7 @@ void OnPanelMouseLeave(HWND hwnd){
     if (g_pressIdx != -1) { g_pressIdx = -1; InvalidateRect(hwnd, nullptr, FALSE); }
     if (g_setHeaderHover != -1) { g_setHeaderHover = -1; InvalidateRect(hwnd, nullptr, FALSE); }
     if (g_ghHover) { g_ghHover = false; TouchPageCache(); InvalidateRect(hwnd, nullptr, FALSE); }
+    if (g_updateHover) { g_updateHover = false; TouchPageCache(); InvalidateRect(hwnd, nullptr, FALSE); }
 }
 
 bool SetGeneralClick(HWND hwnd, int x, int sy){
@@ -786,10 +793,6 @@ bool SetHotkeyClick(HWND /*hwnd*/, int x, int sy){
 void OnSettingsPageClick(HWND hwnd, int x, int y){
     SetFocus(hwnd);
     TouchPageCache();                    // 任何设置点击都可能改内容（开关/数值/录制态）
-    if (InRect(VersionHitRect(PANEL_H), x, y)) {   // 右下角版本号：手动触发一次检测（无更新零反馈）
-        TriggerUpdateCheck(true);
-        return;
-    }
     if (InRect(SetBackRect(), x, y)) {
         StopCapture();
         g_menuOpen = false;
@@ -817,6 +820,13 @@ void OnSettingsPageClick(HWND hwnd, int x, int y){
     if ((g_setFold & 4) && SetMouseClick(hwnd, x, sy)) return;
     if ((g_setFold & 16) && SetAdvClick(hwnd, x, sy)) return;
     if ((g_setFold & 2) && SetHotkeyClick(hwnd, x, sy)) return;
+    // 关于组：卡片右下角圆环按钮触发手动检测（跳过冷却，带旋转反馈）
+    if ((g_setFold & 8) && InRect(UpdateCheckHitRect(), x, sy)) {
+        TriggerUpdateCheck(true);
+        SetTimer(hwnd, TMR_UPDATESPIN, 16, nullptr);   // 圆环旋转动画
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
     // 关于组的 GitHub 卡片按钮：有更新时打开对应 Release，否则保持原样打开项目主页
     if ((g_setFold & 8) && InRect(GithubBtnRect(), x, sy)) {
         if (!g_remoteVer.empty()) OpenUpdatePage();
@@ -1019,6 +1029,10 @@ void OnPanelTimer(HWND hwnd, WPARAM wp){
         g_pendSlot = 0;
         ApplyHotkey(slot, g_pendMod, g_pendVk);
         InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    if (wp == TMR_UPDATESPIN) {
+        if (!g_updateChecking.load()) { KillTimer(hwnd, TMR_UPDATESPIN); }
+        InvalidateRect(hwnd, nullptr, FALSE);   // 检测结束自动停转，圆环恢复静止
     }
 }
 

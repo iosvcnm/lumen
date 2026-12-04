@@ -260,8 +260,7 @@ bool TagNewer(const wchar_t* tag){
 }
 
 DWORD WINAPI CheckUpdateTh(LPVOID lp){
-    struct Guard { ~Guard(){ g_updateChecking.store(false); } } guard;
-    if (g_updateChecking.exchange(true)) return 0;
+    struct Guard { ~Guard(){ g_updateChecking.store(false); } } guard;   // 结束后复位，圆环动画随之停止
 
     const bool force = (lp == reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(1)));
     if (!force) Sleep(8000);   // 启动后静默等待；手动点击不等待
@@ -329,7 +328,7 @@ DWORD WINAPI CheckUpdateTh(LPVOID lp){
 }
 
 void TriggerUpdateCheck(bool force){
-    if (g_updateChecking.load()) return;
+    if (g_updateChecking.exchange(true)) return;   // 先占位，UI 立即进入检测中动画；线程结束由 Guard 复位
     CloseHandle(CreateThread(nullptr, 0, CheckUpdateTh,
                              reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(force ? 1 : 0)), 0, nullptr));
 }

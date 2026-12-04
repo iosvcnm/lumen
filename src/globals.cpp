@@ -48,6 +48,7 @@ bool g_wantSettings = false;   // 首次建窗时直接进设置页
 int  g_setFold = 0;            // 设置页分组折叠位：bit0 通用 / bit1 快捷键 / bit2 鼠标与键盘 / bit3 关于 / bit4 亮度与显示
 int  g_setHeaderHover = -1;    // 设置页悬停的分组标题（-1 无）
 bool g_ghHover = false;        // 设置页底部 GitHub 卡片按钮悬停
+bool g_updateHover = false;    // 设置页卡片右下角圆环检测按钮悬停
 std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
 std::atomic<bool> g_updateChecking{false};
 UINT g_hkUpMod = MOD_CONTROL, g_hkUpVk = VK_PRIOR;
