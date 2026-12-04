@@ -1,5 +1,3 @@
-![lumen v1.5.3](https://github.com/iosvcnm/lumen/releases/download/v1.5.3/lumen-v1.5.3-cover.jpg)
-
 ## lumen v1.5.3 — 版本更新检测与提醒 / Update Detection & Notifications
 
 ### ✨ 新特性与交互优化 / What's New & Improvements
