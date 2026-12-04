@@ -169,7 +169,7 @@ void NotifyHotkeyFailures(){
 
 void IdleDimReset(){ g_idleDimmed = false; }   // 睡眠/熄屏/屏保：清降暗态，恢复后重新计时
 
-int dimPctOf(int base){                        // 降暗目标 = 基准 × g_idleDimPct，下限 5%
+int dimPctOf(int base){                        // 降暗目标 = 当前使用亮度(base) × g_idleDimPct%，下限 5%
     int t = base * g_idleDimPct / 100;
     return t < IDLE_DIM_FLOOR ? IDLE_DIM_FLOOR : t;
 }

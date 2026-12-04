@@ -1,5 +1,20 @@
 // lumen settings — 设置页与校准页：几何/绘制/滚动
+//
+// 排版规格（按 100% DPI 屏幕像素书写，经 SU()/SFS() 换算到 400×570 逻辑坐标，定义见 lumen.h）：
+//   页面外边距：左右 20 / 顶 16 / 底 16；顶部标题栏高 40，其下 12 到首个分组标题；
+//   分组之间 18；分组标题 → 首项 8；单行项行高 36（带副标题说明项 48），同组相邻项间距 6；
+//   左侧文字对齐于 20，右侧控件对齐于 W-20，文字与控件之间至少 12 留白。
+//   字体层级（全局 Microsoft YaHei UI，含拉丁字形）：页面标题 15 SemiBold / 分组标题 11.5 SemiBold /
+//   设置项 13 Regular / 辅助说明 11 Regular。该字族无 SemiBold 字重，SemiBold 档用 Bold 代替。
 #include "lumen.h"
+
+#define SET_FONT_L L"Microsoft YaHei UI"
+
+static Color CItem(){ return g_dark ? Color(0xFF, 0xE6, 0xED, 0xF5) : Color(0xFF, 0x2B, 0x3D, 0x54); }   // 设置项主文字
+static Color CAux(){  return g_dark ? Color(0xFF, 0x83, 0x95, 0xAB) : Color(0xFF, 0x6E, 0x80, 0x96); }   // 辅助灰蓝
+
+// 高 h 的行内让高 child 的元素垂直居中
+static float MidOf(float top, float h, float child){ return top + (h - child) * 0.5f; }
 
 void ToggleTrack(Graphics& g, float x, float y, bool on, bool dark){
     GraphicsPath p;
@@ -12,119 +27,258 @@ void ToggleTrack(Graphics& g, float x, float y, bool on, bool dark){
     g.FillEllipse(&knob, kx, y + 3, 18.f, 18.f);
 }
 
+// 步进小圆钮：视觉直径 26，命中矩形同心外扩到 30。两列并排的行里总宽才放得下。
+static const float MB_D = 26.f;
 void MiniButton(Graphics& g, float x, float y, bool plus){
     SolidBrush bb(g_pal.pill);
-    g.FillEllipse(&bb, x, y, 30.f, 30.f);
-    Pen pp(g_pal.sub, 1.8f);
-    g.DrawLine(&pp, x + 9, y + 15, x + 21, y + 15);
-    if (plus) g.DrawLine(&pp, x + 15, y + 9, x + 15, y + 21);
+    g.FillEllipse(&bb, x, y, MB_D, MB_D);
+    Pen pp(g_pal.pillEdge, 1.f);
+    g.DrawEllipse(&pp, x + 0.5f, y + 0.5f, MB_D - 1.f, MB_D - 1.f);
+    Pen ip(g_pal.sub, 1.6f);
+    ip.SetStartCap(LineCapRound);
+    ip.SetEndCap(LineCapRound);
+    float c = MB_D * 0.5f, a = 5.f;
+    g.DrawLine(&ip, x + c - a, y + c, x + c + a, y + c);
+    if (plus) g.DrawLine(&ip, x + c, y + c - a, x + c, y + c + a);
+}
+// 由命中矩形还原视觉圆（绘制与命中共用同一中心），并绘制
+static void MiniAt(Graphics& g, const RectF& hit, bool plus){ MiniButton(g, hit.X + 2.f, hit.Y + 2.f, plus); }
+// 步进钮命中矩形：x 为视觉圆左缘，top/rowH 决定所在行
+static RectF MbHit(float x, float top, float rowH){ return RectF(x - 2.f, MidOf(top, rowH, MB_D) - 2.f, MB_D + 4.f, MB_D + 4.f); }
+
+// 「亮度与显示」组内三个子区：定时亮度 / 智能降暗 / 硬件与兼容。
+// 子区标题走辅助说明层级（11px Regular 辅助灰蓝），与 11.5px SemiBold 的分组标题区分。
+static const float SEC_H    = SET_HH;              // 子区标题行高
+static const float SEC_GAP  = 12.f / UI_SCALE;     // 上一项底部 → 子区标题顶部
+static const float SEC_HEAD = SEC_H + SET_HGAP;    // 子区标题顶 → 首项
+static const float SET_HDRWL_H     = 66.f / UI_SCALE;                  // HDR 内容亮度行（标签 + 滑轨 + 说明）
+static const float SET_HDRWL_PITCH = SET_HDRWL_H + SET_ROW_GAP;
+
+// 语义行 i → 行顶（相对 bodyY[4]）。行序：
+//   定时亮度[0 定时昼夜亮度, 3 日间开始, 4 日间亮度, 8 夜间开始, 9 夜间亮度]
+//   智能降暗[1 开关, 2 参数]  硬件与兼容[6 调光方式, 10 HDR 内容亮度, 5 DDC/步进, 7 硬件熄屏]
+// 时间/亮度四行均为单列（标签 13px + 右侧「− 数值 +」）；点击处理仍用语义行 2/3 表示日间/夜间
+static float AdvOffY(int i){
+    const float head = SEC_HEAD;
+    float y = head;                       // 0
+    if (i == 0) return y;
+    y += SET_ROW;                         // 3
+    if (i == 3) return y;
+    y += SET_ROW;                         // 4
+    if (i == 4) return y;
+    y += SET_ROW;                         // 8
+    if (i == 8) return y;
+    y += SET_ROW;                         // 9
+    if (i == 9) return y;
+    y += SET_ROW_H + SEC_GAP + head;      // 1
+    if (i == 1) return y;
+    y += SET_ROW;                         // 2
+    if (i == 2) return y;
+    y += SET_ROW_H + SEC_GAP + head;      // 6 调光方式（说明项）
+    if (i == 6) return y;
+    y += SET_ROW2;                        // 10 系统 HDR 内容亮度（滑块行）
+    if (i == 10) return y;
+    y += SET_HDRWL_PITCH;                 // 5 DDC 间隔 / 步进
+    if (i == 5) return y;
+    return y + SET_ROW;                   // 7 硬件熄屏（说明项）
+}
+static float AdvRowH(int i){ return (i == 10) ? SET_HDRWL_H : ((i == 6 || i == 7) ? SET_ROW2_H : SET_ROW_H); }
+static float SetSecY(int sec){             // sec: 0=定时亮度, 1=智能降暗, 2=硬件与兼容
+    return g_setLay.bodyY[4] + (sec == 0 ? 0.f : AdvOffY(sec == 1 ? 1 : 6) - SEC_HEAD);
+}
+
+static float GrpBodyH(int i){
+    switch (i) {
+    case 0:  return 4 * SET_ROW - SET_ROW_GAP;                 // 通用：4 行
+    case 1:  return 3 * SET_ROW - SET_ROW_GAP;                 // 全局快捷键：3 行
+    case 2:  return 3 * SET_ROW - SET_ROW_GAP;                 // 鼠标与键盘：3 行
+    case 3:  return GH_CARD_H;                                 // 关于：GitHub 卡片
+    default: return AdvOffY(7) + SET_ROW2_H;                   // 亮度与显示
+    }
 }
 
 void RefreshSetLayout(){
-    // 「关于」body 高度 = 卡片上方 8px 呼吸 + GitHub 卡片（两行入口已移除）
     // 视觉顺序：通用(0) / 快捷键(1) / 鼠标与键盘(2) / 亮度与显示(4) / 关于(3)
-    // 折叠位语义不变（bit3=关于、bit4=亮度），只改 Y 分配顺序；已保存的 SetFold 全部兼容
-    static const float bodyH[5] = { 4 * SET_ROW, 3 * SET_HKROW, 3 * SET_ROW,
-                                    8.f + GH_CARD_H, 8 * SET_ROW };
-    static const int visOrder[5] = { 0, 1, 2, 4, 3 };   // 视觉位置 → 组 ID
-    float y = 104.f;                       // 首组标题（页首分隔线 y=96 下方）
+    // 折叠位语义不变（bit3=关于、bit4=亮度），已保存的 SetFold 全部兼容
+    static const int visOrder[5] = { 0, 1, 2, 4, 3 };
+    float y = SET_VIEW_TOP;
     for (int vp = 0; vp < 5; ++vp) {
         int i = visOrder[vp];
-        if (vp > 0) y += 8.f;              // 组间距（容纳上方分隔线）
+        if (vp > 0) y += SET_GRP_GAP;          // 上一组末项（折叠时为标题）底 → 本组标题顶
         g_setLay.hdrY[i] = y;
         y += SET_HH;
-        g_setLay.bodyY[i] = y;
-        if (g_setFold & (1 << i)) y += bodyH[i];
+        g_setLay.bodyY[i] = y + SET_HGAP;      // 分组标题 → 首项
+        if (g_setFold & (1 << i)) y = g_setLay.bodyY[i] + GrpBodyH(i);
     }
-    // 卡片位于「关于」body 内，标题下方 8px（折叠时不参与绘制）
-    g_setLay.ghY = g_setLay.bodyY[3] + 8.f;
-    g_setLay.total = y + 56.f;             // body 底 + 状态行(40) + 底边距
+    g_setLay.ghY = g_setLay.bodyY[3];
+    g_setLay.total = y + SET_BOT_M;            // 末组底 + 底部外边距
 }
 
-int SettingsPageH(){ RefreshSetLayout(); return (int)g_setLay.total; }
+int SettingsPageH(){ RefreshSetLayout(); return (int)ceilf(g_setLay.total); }
 
+// 命中带 = 标题文字行 + 上下各让出的间距；命中判定里标题优先于行控件
 RectF SetHeaderRect(int i){
-    // 高度取 SET_HH（不到 bodyY）：标题带与展开后首行控件之间不留重叠，命中判定优先级是标题在前
-    return RectF(SET_L - 8.f, g_setLay.hdrY[i] - 5.f, SET_R - SET_L + 16.f, SET_HH);
+    return RectF(SET_M, g_setLay.hdrY[i] - 6.f / UI_SCALE, SET_R - SET_M, SET_HH + SET_HGAP + 6.f / UI_SCALE);
 }
+
+// 说明项（48 行）里主文字占上半区 31，副标题占下半区；右侧控件与主文字行对齐
+static const float SET_MAIN_H = 31.f / UI_SCALE;
 
 float SetRowY(int i){ return g_setLay.bodyY[0] + i * SET_ROW; }
 
-float SetHkY(int i){ return g_setLay.bodyY[1] + i * SET_HKROW; }
+float SetHkY(int i){ return g_setLay.bodyY[1] + i * SET_ROW; }
 
 float SetMouseRowY(int i){ return g_setLay.bodyY[2] + i * SET_ROW; }
 
-float SetAdvRowY(int i){ return g_setLay.bodyY[4] + i * SET_ROW; }
+float SetAdvRowY(int i){ return g_setLay.bodyY[4] + AdvOffY(i); }
 
-RectF  SetToggleRect(int i){ return RectF(SET_R - 44.f, SetRowY(i) - 4.f, 44.f, 24.f); }
+RectF  SetToggleRect(int i){ return RectF(SET_R - 44.f, MidOf(SetRowY(i), SET_ROW_H, 24.f), 44.f, 24.f); }
 
-RectF  SetAdvToggleRect(int i){ return RectF(SET_R - 44.f, SetAdvRowY(i) - 4.f, 44.f, 24.f); }
-RectF  SetGammaValueRect(){ return RectF(SET_R - 126.f, SetAdvRowY(6) - 5.f, 126.f, 28.f); }
+RectF  SetAdvToggleRect(int i){
+    return RectF(SET_R - 44.f, MidOf(SetAdvRowY(i), AdvRowH(i) == SET_ROW2_H ? SET_MAIN_H : SET_ROW_H, 24.f), 44.f, 24.f);
+}
 
-RectF  SetTimeValueRect(int i){ return RectF(96.f,  SetAdvRowY(i+1) - 6.f, 48.f, 28.f); }
+// 右侧（单列 / 第二列）控件组「− 数值 +」从右缘 SET_R 锚定（逻辑 px）：
+//   + 视觉圆 26 | 2 | − 视觉圆 26 | 2 | 数值右缘
+static const float VAL_R      = SET_R - 68.f;
+static const float MB_MINUS_X = SET_R - 54.f;   // − 视觉圆左缘
+static const float MB_PLUS_X  = SET_R - 26.f;   // + 视觉圆左缘
+// 两列并排的行（降暗参数 / DDC 与步进）：第一列控件组紧跟在左侧标签之后
+// （标签 → 控件 → 12 → 第二列标签 → 第二列控件组）。按「左侧标签 + 该行最宽数值」预留，
+// 预留量大者整组右移 s：降暗行 6（"10 min"）/ DDC 行 8（"200 ms"）
+static const float C1_VAL_R0   = SET_L + 116.f;  // 第一列数值右缘（s = 0）
+static const float C1_MINUS_X0 = SET_L + 118.f;
+static const float C1_PLUS_X0  = SET_L + 144.f;
+static const float C2_L0       = SET_L + 180.f;  // 第二列标签左缘（距第一列 + 钮 12）
+static const float COL2_LABEL_W = 72.f;          // 第二列标签固定可用宽度（4 个汉字 + GDI+ 字符边距）
+static const float COL1_LABEL_SLACK = 44.f;      // 第一列标签可用宽度 = 数值右缘 − 44（已含 12 留白）
 
-RectF  SetTimeMinusRect(int i){ return RectF(146.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
+RectF  SetGammaValueRect(){ return RectF(SET_R - 126.f, MidOf(SetAdvRowY(6), SET_MAIN_H, 28.f), 126.f, 28.f); }
 
-RectF  SetTimePlusRect(int i){ return RectF(178.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
+// —— 「系统 HDR 内容亮度」行：标签行 + 滑轨（80–480 nit，20 吸附）+ 说明行 ——
+RectF SetHdrWlRowRect(){ return RectF(SET_L, SetAdvRowY(10), SET_R - SET_L, SET_HDRWL_H); }
 
-RectF  SetPctValueRect(int i){ return RectF(268.f, SetAdvRowY(i+1) - 6.f, 42.f, 28.f); }
+RectF SetHdrWlTrackRect(){
+    float cy = SetAdvRowY(10) + 34.f / UI_SCALE;      // 行内：标签 0–26 / 滑轨中心 34 / 说明 44–62
+    return RectF(SET_L, cy - 14.f / UI_SCALE, SET_R - SET_L, 28.f / UI_SCALE);
+}
 
-RectF  SetPctMinusRect(int i){ return RectF(312.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
+bool HdrWlEnabled(){
+    if (g_sel < 0 || g_sel >= (int)g_mons.size()) return false;
+    const Mon& m = g_mons[g_sel];
+    if (!m.hdr || m.wmi) return false;                // 未开 HDR / 内置 WMI 屏无可写目标
+    std::wstring dev = m.gdiDev.empty() ? m.dev : m.gdiDev;
+    return g_sdrTargets.find(dev) != g_sdrTargets.end();
+}
 
-RectF  SetPctPlusRect(int i){ return RectF(344.f, SetAdvRowY(i+1) - 6.f, 30.f, 30.f); }
+int HdrWlValue(){
+    if (g_sel < 0 || g_sel >= (int)g_mons.size()) return 0;
+    const Mon& m = g_mons[g_sel];
+    // 「基准」= 该屏的 SDR 白电平锚点（软件调光会按百分比压暗当前值，但基准不变）；
+    // 锚点还读不到时才退回当前读数值
+    std::wstring dev = m.gdiDev.empty() ? m.dev : m.gdiDev;
+    auto it = g_sdrTargets.find(dev);
+    if (it != g_sdrTargets.end() && it->second.anchorNits > 0) return it->second.anchorNits;
+    return (int)(m.sdrwl * 80 / 1000);
+}
 
-RectF  SetDdcValue(){ return RectF(114.f, SetAdvRowY(5) - 6.f, 54.f, 28.f); }
+int HdrWlNitsFromX(int x){
+    RectF tr = SetHdrWlTrackRect();
+    float x0 = tr.X + 8.f / UI_SCALE, x1 = tr.GetRight() - 8.f / UI_SCALE;
+    float f = (x1 > x0) ? ((float)x - x0) / (x1 - x0) : 0.f;
+    f = std::max(0.f, std::min(1.f, f));
+    // 吸附到 Windows 的 4 尼特网格（与系统滑条一致，228 这类值也拖得回来）；菜单 ± 走 20 尼特
+    int n = (int)HDR_WL_MIN + (int)lround(f * (HDR_WL_MAX - HDR_WL_MIN) / HDR_WL_GRID) * HDR_WL_GRID;
+    return std::max((int)HDR_WL_MIN, std::min((int)HDR_WL_MAX, n));
+}
 
-RectF  SetDdcMinus(){ return RectF(170.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
+// 写入系统 SDR 白电平：final=false 拖动中（不落盘），true 提交；同步刷新面板读数与设置页缓存
+void ApplyHdrWl(int nits, bool final){
+    if (!HdrWlEnabled()) return;
+    const Mon& m = g_mons[g_sel];
+    std::wstring dev = m.gdiDev.empty() ? m.dev : m.gdiDev;
+    if (!SetDisplaySdrWhiteLevel(dev, nits, final)) return;
+    TouchPageCache();
+    if (final && g_gammaEngaged) Post(g_val);   // 软件调光接管中：按新基准重放当前百分比
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
 
-RectF  SetDdcPlus(){ return RectF(200.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
+static RectF ValueRect(float right, float top, float rowH){ return RectF(right - 64.f, MidOf(top, rowH, 28.f), 64.f, 28.f); }   // 右对齐，左侧留白不影响布局
 
-RectF  SetStepValue(){ return RectF(282.f, SetAdvRowY(5) - 6.f, 26.f, 28.f); }
+// 日间 / 夜间（语义行 i = 2 / 3）：开始时间在行 3+2k，目标亮度在行 4+2k（k = i − 2），均为单列行
+RectF  SetTimeValueRect(int i){ return ValueRect(VAL_R, SetAdvRowY(3 + 5 * (i - 2)), SET_ROW_H); }
 
-RectF  SetStepMinus(){ return RectF(312.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
+RectF  SetTimeMinusRect(int i){ return MbHit(MB_MINUS_X, SetAdvRowY(3 + 5 * (i - 2)), SET_ROW_H); }
 
-RectF  SetStepPlus(){ return RectF(344.f, SetAdvRowY(5) - 6.f, 30.f, 30.f); }
+RectF  SetTimePlusRect(int i){ return MbHit(MB_PLUS_X, SetAdvRowY(3 + 5 * (i - 2)), SET_ROW_H); }
 
-RectF  SetIdleMinValue(){ return RectF(96.f, SetAdvRowY(2) - 6.f, 48.f, 28.f); }
+RectF  SetPctValueRect(int i){ return ValueRect(VAL_R, SetAdvRowY(4 + 5 * (i - 2)), SET_ROW_H); }
 
-RectF  SetIdleMinMinus(){ return RectF(146.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
+RectF  SetPctMinusRect(int i){ return MbHit(MB_MINUS_X, SetAdvRowY(4 + 5 * (i - 2)), SET_ROW_H); }
 
-RectF  SetIdleMinPlus(){ return RectF(178.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
+RectF  SetPctPlusRect(int i){ return MbHit(MB_PLUS_X, SetAdvRowY(4 + 5 * (i - 2)), SET_ROW_H); }
 
-RectF  SetIdlePctValue(){ return RectF(268.f, SetAdvRowY(2) - 6.f, 42.f, 28.f); }
+RectF  SetDdcValue(){ return ValueRect(C1_VAL_R0 + 8.f, SetAdvRowY(5), SET_ROW_H); }
 
-RectF  SetIdlePctMinus(){ return RectF(312.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
+RectF  SetDdcMinus(){ return MbHit(C1_MINUS_X0 + 8.f, SetAdvRowY(5), SET_ROW_H); }
 
-RectF  SetIdlePctPlus(){ return RectF(344.f, SetAdvRowY(2) - 6.f, 30.f, 30.f); }
+RectF  SetDdcPlus(){ return MbHit(C1_PLUS_X0 + 8.f, SetAdvRowY(5), SET_ROW_H); }
 
-RectF  SetEditRect(int i){ return RectF(SET_R - 72.f, SetHkY(i), 72.f, 30.f); }
+RectF  SetStepValue(){ return ValueRect(VAL_R, SetAdvRowY(5), SET_ROW_H); }
 
-RectF  SetKeyRect(int i){ return RectF(96.f, SetHkY(i), 190.f, 30.f); }
+RectF  SetStepMinus(){ return MbHit(MB_MINUS_X, SetAdvRowY(5), SET_ROW_H); }
 
-RectF  SetBackRect(){ return RectF(16.f, 8.f, 120.f, 44.f); }
+RectF  SetStepPlus(){ return MbHit(MB_PLUS_X, SetAdvRowY(5), SET_ROW_H); }
 
-RectF  SetMouseToggleRect(int i){ return RectF(SET_R - 44.f, SetMouseRowY(i) - 4.f, 44.f, 24.f); }
+RectF  SetIdleMinValue(){ return ValueRect(C1_VAL_R0 + 6.f, SetAdvRowY(2), SET_ROW_H); }
 
-RectF  SetLangRect(){ return RectF(SET_L - 8.f, SetRowY(1) - 6.f, SET_R - SET_L + 16.f, 34.f); }
+RectF  SetIdleMinMinus(){ return MbHit(C1_MINUS_X0 + 6.f, SetAdvRowY(2), SET_ROW_H); }
 
-RectF  SetLangValueRect(){ return RectF(SET_R - 130.f, SetRowY(1) - 2.f, 130.f, 28.f); }
+RectF  SetIdleMinPlus(){ return MbHit(C1_PLUS_X0 + 6.f, SetAdvRowY(2), SET_ROW_H); }
 
-RectF  SetFontValueRect(){ return RectF(260.f, SetRowY(2) - 6.f, 50.f, 28.f); }
+RectF  SetIdlePctValue(){ return ValueRect(VAL_R, SetAdvRowY(2), SET_ROW_H); }
 
-RectF  SetFontMinusRect(){ return RectF(312.f, SetRowY(2) - 6.f, 30.f, 30.f); }
+RectF  SetIdlePctMinus(){ return MbHit(MB_MINUS_X, SetAdvRowY(2), SET_ROW_H); }
 
-RectF  SetFontPlusRect(){ return RectF(344.f, SetRowY(2) - 6.f, 30.f, 30.f); }
+RectF  SetIdlePctPlus(){ return MbHit(MB_PLUS_X, SetAdvRowY(2), SET_ROW_H); }
 
+// 快捷键行：左侧标签（可用 88）| 键位胶囊 184 | 10 | 「修改」胶囊 72（右对齐 SET_R）
+RectF  SetEditRect(int i){ return RectF(SET_R - 72.f, MidOf(SetHkY(i), SET_ROW_H, 30.f), 72.f, 30.f); }
 
+RectF  SetKeyRect(int i){ return RectF(SET_L + 88.f, MidOf(SetHkY(i), SET_ROW_H, 30.f), SET_R - 72.f - 10.f - SET_L - 88.f, 30.f); }
 
-RectF  GithubCardRect(){ return RectF(SET_L - 8.f, g_setLay.ghY, SET_R - SET_L + 16.f, GH_CARD_H); }
+// 返回按钮：位于标题栏左侧，与标题同一垂直中线；范围限定在窗口左上可点区（x<140, y<60 逻辑）内
+RectF  SetBackRect(){ return RectF(SET_M - 10.f, 8.f, 110.f, 52.f); }
+
+RectF  SetMouseToggleRect(int i){ return RectF(SET_R - 44.f, MidOf(SetMouseRowY(i), SET_ROW_H, 24.f), 44.f, 24.f); }
+
+RectF  SetLangRect(){ return RectF(SET_L, SetRowY(1), SET_R - SET_L, SET_ROW_H); }
+
+RectF  SetLangValueRect(){ return RectF(SET_R - 120.f, SetRowY(1), 120.f, SET_ROW_H); }
+
+RectF  SetFontValueRect(){ return ValueRect(VAL_R, SetRowY(2), SET_ROW_H); }
+
+RectF  SetFontMinusRect(){ return MbHit(MB_MINUS_X, SetRowY(2), SET_ROW_H); }
+
+RectF  SetFontPlusRect(){ return MbHit(MB_PLUS_X, SetRowY(2), SET_ROW_H); }
+
+RectF  GithubCardRect(){ return RectF(SET_L, g_setLay.ghY, SET_R - SET_L, GH_CARD_H); }
 
 RectF  GithubBtnRect(){ RectF c = GithubCardRect(); return RectF(c.X + (c.Width - GH_BTN_W) / 2, c.Y + 60.f, GH_BTN_W, GH_BTN_H); }
 
+RectF  VersionHitRect(int H){
+    float y = (float)H - SET_FOOT_H + 8.f / UI_SCALE;
+    return RectF(SET_R - 80.f, y, 80.f, 16.f / UI_SCALE);
+}
+
+// ---- 滚动 ----
+int SubContentEnd(){ return (g_page == 1) ? SettingsPageH() : CalibContentEnd(); }
+
+float PageClipTop(){ return (g_page == 2) ? SET_VIEW_TOP + 24.f / UI_SCALE : SET_VIEW_TOP; }
+
 int SubScrollMax(){
-    int end = (g_page == 2) ? (160 + (int)g_mons.size() * 52)
-                            : SettingsPageH() - 56;
-    int maxS = end + 8 - (PANEL_H - 48);
+    float viewH = (float)PANEL_H - SET_FOOT_H - PageClipTop();   // 可视区：标题栏之下 → 状态行之上
+    int maxS = (int)ceilf((float)SubContentEnd() - viewH);
     return maxS > 0 ? maxS : 0;
 }
 
@@ -149,11 +303,10 @@ void ScrollAnimTick(){
 }
 
 void ScrollbarGeom(int contentEnd, float& trackY0, float& viewH, float& thumbH, int& maxS){
-    trackY0 = 102.f;
-    float trackY1 = (float)PANEL_H - 46.f;
+    trackY0 = PageClipTop();
+    float trackY1 = (float)PANEL_H - SET_FOOT_H - 4.f / UI_SCALE;
     viewH = trackY1 - trackY0;
-    float contentH = (float)contentEnd + 8.f;
-    thumbH = viewH * viewH / contentH;
+    thumbH = viewH * viewH / (float)contentEnd;
     if (thumbH < 28.f) thumbH = 28.f;
     maxS = SubScrollMax();
 }
@@ -175,11 +328,11 @@ void DrawScrollbar(Graphics& g, int W, int /*H*/, int contentEnd){
     if (maxS <= 0) return;
     float pos = trackY0 + (viewH - thumbH) * (float)g_subScroll / (float)maxS;
     GraphicsPath trk;
-    RoundRect(trk, RectF((float)W - 9.f, trackY0, 4.f, viewH), 2.f);
+    RoundRect(trk, RectF((float)W - 11.f, trackY0, 4.f, viewH), 2.f);
     SolidBrush tb(g_pal.pillEdge);
     g.FillPath(&tb, &trk);
     GraphicsPath th;
-    RoundRect(th, RectF((float)W - 9.f, pos, 4.f, thumbH), 2.f);
+    RoundRect(th, RectF((float)W - 11.f, pos, 4.f, thumbH), 2.f);
     SolidBrush hb(g_pal.sub);
     g.FillPath(&hb, &th);
 }
@@ -218,200 +371,288 @@ void DrawGithubCard(Graphics& g){
     RectF card = GithubCardRect();
     GraphicsPath cp;
     RoundRect(cp, card, 11.f);
+    bool upd = !g_remoteVer.empty();       // 仅在发现新版本时切换卡片态
+    Color edge = upd ? g_pal.prog : g_pal.pillEdge;
+    if (upd) edge = Color(170, edge.GetR(), edge.GetG(), edge.GetB());  // 柔和海蓝 / 暖琥珀
+
     SolidBrush cbg(g_pal.menuBg);
     g.FillPath(&cbg, &cp);
-    Pen ce(g_pal.pillEdge, 1.f);
+    Pen ce(edge, upd ? 1.5f : 1.f);
     g.DrawPath(&ce, &cp);
 
-    SolidBrush tb(g_pal.text), sb(g_pal.sub);
-    Font ft(L"Microsoft YaHei UI", FS(15.f), FontStyleBold, UnitPixel);
-    Font fd(L"Microsoft YaHei UI", FS(11.f), FontStyleRegular, UnitPixel);
-    DrawGitHubMark(g, card.X + 30, card.Y + 30, 13.f, g_pal.text);
-    g.DrawString(tr(S_GHTITLE), -1, &ft, PointF(card.X + 54, card.Y + 13), &tb);
-    g.DrawString(tr(S_GHDESC), -1, &fd, PointF(card.X + 54, card.Y + 38), &sb);
+    wchar_t title[96] = {}, desc[160] = {};
+    const wchar_t* t = tr(S_GHTITLE);
+    const wchar_t* d = tr(S_GHDESC);
+    const wchar_t* b = tr(S_GHSTAR);
+    if (upd) {
+        swprintf(title, 96, tr(S_UPDATETITLE), g_remoteVer.c_str());
+        swprintf(desc, 160, tr(S_UPDATEDESC), APP_VERSION);
+        t = title; d = desc; b = tr(S_UPDATEBTN);
+    }
+
+    SolidBrush tb(upd ? edge : CItem()), sb(CAux());
+    Font ft(SET_FONT_L, SFS(13.f), FontStyleRegular, UnitPixel);
+    Font fd(SET_FONT_L, SFS(11.f), FontStyleRegular, UnitPixel);
+    DrawGitHubMark(g, card.X + 30, card.Y + 26, 13.f, upd ? edge : CItem());
+    g.DrawString(t, -1, &ft, PointF(card.X + 54, card.Y + 16), &tb);
+    g.DrawString(d, -1, &fd, PointF(card.X + 54, card.Y + 37), &sb);
 
     RectF btn = GithubBtnRect();
     GraphicsPath bp;
     RoundRect(bp, btn, btn.Height / 2.f);
     SolidBrush bb(g_ghHover ? g_pal.pillHover : g_pal.pill);
     g.FillPath(&bb, &bp);
-    Pen be(g_pal.pillEdge, 1.f);
+    Pen be(edge, upd ? 1.2f : 1.f);
     g.DrawPath(&be, &bp);
 
-    Font fb(L"Microsoft YaHei UI", FS(13.f), FontStyleBold, UnitPixel);
+    Font fb(SET_FONT_L, SFS(13.f), FontStyleRegular, UnitPixel);
     RectF tm;
-    g.MeasureString(tr(S_GHSTAR), -1, &fb, PointF(0, 0), &tm);
+    g.MeasureString(b, -1, &fb, PointF(0, 0), &tm);
     float markX = btn.X + (btn.Width - (18.f + 6.f + tm.Width)) / 2.f + 9.f;
-    DrawGitHubMark(g, markX, btn.Y + btn.Height / 2.f, 8.f, g_pal.text);
+    DrawGitHubMark(g, markX, btn.Y + btn.Height / 2.f, 8.f, upd ? edge : CItem());
     StringFormat cen;
     cen.SetAlignment(StringAlignmentNear);
     cen.SetLineAlignment(StringAlignmentCenter);
-    g.DrawString(tr(S_GHSTAR), -1, &fb,
+    g.DrawString(b, -1, &fb,
                  RectF(markX + 15.f, btn.Y, btn.Width, btn.Height), &cen, &tb);
 }
 
 void DrawSubPageCard(Graphics& g, int W, int H){
-    LinearGradientBrush bg(PointF(0, 0), PointF(0, (float)H), g_pal.bg1, g_pal.bg2);
-    GraphicsPath card;
-    RoundRect(card, RectF(0, 0, (float)W, (float)H), 40.f);
-    g.FillPath(&bg, &card);
-    Pen border(g_pal.pillEdge, 1.f);
-    g.DrawPath(&border, &card);
-    CardInsetShadow(g, W, H);
+    // 与主面板同一函数：平坦哑光底色 + 四角圆角 + 1px 淡轮廓，无枕形内阴影 / 高光弧度
+    FillPanelCard(g, W, H);
+}
+
+// 顶部标题栏（高 40）：左侧「← 返回」13px，标题 15px SemiBold 水平居中，两者垂直中线对齐
+static void DrawTitleBar(Graphics& g, int W, int titleId){
+    Font ft(SET_FONT_L, SFS(15.f), FontStyleBold, UnitPixel);
+    Font fb(SET_FONT_L, SFS(13.f), FontStyleRegular, UnitPixel);
+    SolidBrush ib(CItem()), ab(CAux());
+    StringFormat cen, lft;
+    cen.SetAlignment(StringAlignmentCenter);
+    cen.SetLineAlignment(StringAlignmentCenter);
+    lft.SetLineAlignment(StringAlignmentCenter);
+    RectF bar(0.f, SET_TITLE_TOP, (float)W, SET_TITLE_H);
+    g.DrawString(tr(S_BACK), -1, &fb, RectF(SET_L, bar.Y, 150.f, bar.Height), &lft, &ab);
+    g.DrawString(tr(titleId), -1, &ft, bar, &cen, &ib);
 }
 
 void DrawSettingsChrome(Graphics& g, int W, int /*H*/){
-    SolidBrush tb(g_pal.text);
-    SolidBrush sb(g_pal.sub);
-    Font fb(L"Microsoft YaHei UI", FS(14.f), FontStyleRegular, UnitPixel);
-    Font ft(L"Microsoft YaHei UI", FS(22.f), FontStyleBold, UnitPixel);
-    StringFormat cen;
-    cen.SetAlignment(StringAlignmentCenter);
-    cen.SetLineAlignment(StringAlignmentCenter);
-    g.DrawString(tr(S_BACK), -1, &fb, PointF(28, 18), &sb);
-    g.DrawString(tr(S_SETTINGS), -1, &ft, RectF(0, 46, (float)W, 32), &cen, &tb);
-    Pen sep(g_pal.pillEdge, 1.f);
-    g.DrawLine(&sep, SET_L, 96.f, SET_R, 96.f);
+    DrawTitleBar(g, W, S_SETTINGS);
 }
 
 void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
-    SolidBrush tb(g_pal.text);
-    SolidBrush sb(g_pal.sub);
+    SolidBrush tb(CItem()), sb(CAux());
     SolidBrush acc(g_dark ? g_pal.prog : g_pal.progDot);
-    Font fl(L"Microsoft YaHei UI", FS(15.f), FontStyleRegular, UnitPixel);
-    Font fv(L"Microsoft YaHei UI", FS(15.f), FontStyleBold, UnitPixel);
-    Font fs(L"Microsoft YaHei UI", FS(12.f), FontStyleRegular, UnitPixel);
-    // 分组标题：折叠时页面只剩这 4 行文字，12px 经 UI_SCALE(0.86) 后仅约 10px、难以阅读。
-    // 提到 16px（介于行标签 15px 与页眉 22px 之间）形成清晰层级；标题行高 SET_HH=34px
-    // 与命中矩形不变，英文最长 "Mouse & keyboard" 也远窄于 314px 可用宽度，不会截断/换行/溢出。
-    Font fsec(L"Microsoft YaHei UI", FS(16.f), FontStyleRegular, UnitPixel);
-    StringFormat cen;
-    cen.SetAlignment(StringAlignmentCenter);
-    cen.SetLineAlignment(StringAlignmentCenter);
-    StringFormat rgt;
+    SolidBrush unboundBrush(g_pal.sub);
+    Font fGrp(SET_FONT_L, SFS(11.5f), FontStyleBold, UnitPixel);
+    Font fItem(SET_FONT_L, SFS(13.f), FontStyleRegular, UnitPixel);
+    Font fSub(SET_FONT_L, SFS(11.f), FontStyleRegular, UnitPixel);
+
+    // 文字统一：不换行，超出可用宽度以省略号截断（不会压到右侧控件或溢出面板）
+    StringFormat lft;
+    lft.SetLineAlignment(StringAlignmentCenter);
+    lft.SetFormatFlags(StringFormatFlagsNoWrap);
+    lft.SetTrimming(StringTrimmingEllipsisCharacter);
+    StringFormat rgt(&lft);
     rgt.SetAlignment(StringAlignmentFar);
-    rgt.SetLineAlignment(StringAlignmentCenter);
+    StringFormat cen(&lft);
+    cen.SetAlignment(StringAlignmentCenter);
+    StringFormat top(&lft);
+    top.SetLineAlignment(StringAlignmentNear);       // 分组标题：按文字行顶对齐
+
+    // 标签：从 x 起左对齐，可用宽度止于 limit（超出以省略号截断，绝不压到右侧控件）
+    auto label = [&](const wchar_t* s, float x, float y, float h, float limit, SolidBrush& b) {
+        g.DrawString(s, -1, &fItem, RectF(x, y, std::max(0.f, limit - x), h), &lft, &b);
+    };
+    // 两列并排的行：左列标签（可用宽度随该行控件组右移量同步）+ 右列标签（固定宽度）
+    auto twoColLabels = [&](const wchar_t* l1, const wchar_t* l2, float y, float c1ValRight, float c2X, float slack) {
+        label(l1, SET_L, y, SET_ROW_H, c1ValRight - slack, tb);
+        label(l2, c2X, y, SET_ROW_H, c2X + COL2_LABEL_W, sb);
+    };
 
     RefreshSetLayout();
-    Pen sep(g_pal.pillEdge, 1.f);
-    // 分组标题（按视觉位置绘制）：通用 / 全局快捷键 / 鼠标与键盘 / 亮度与显示 / 关于；chevron 指示展开态
+    // 分组标题（按组 ID）：通用 / 全局快捷键 / 鼠标与键盘 / 关于 / 亮度与显示；chevron 指示展开态
     static const int setTitles[5] = { S_GENERAL, S_HOTKEYS, S_MOUSESET, S_ABOUT, S_DISPLAYADV };
     for (int gi = 0; gi < 5; ++gi) {
-        if (gi > 0) g.DrawLine(&sep, SET_L, g_setLay.hdrY[gi] - 12.f, SET_R, g_setLay.hdrY[gi] - 12.f);
         if (g_setHeaderHover == gi) {
             GraphicsPath hp;
-            RoundRect(hp, SetHeaderRect(gi), 11.f);
+            RoundRect(hp, SetHeaderRect(gi), 8.f);
             SolidBrush hb(g_pal.menuHover);
             g.FillPath(&hb, &hp);
         }
-        g.DrawString(tr(setTitles[gi]), -1, &fsec, PointF(SET_L, g_setLay.hdrY[gi]), &tb);
-        DrawChevron(g, SET_R - 12.f, g_setLay.hdrY[gi] + 15.f, (g_setFold & (1 << gi)) != 0, g_pal.sub);
+        g.DrawString(tr(setTitles[gi]), -1, &fGrp,
+                     RectF(SET_L, g_setLay.hdrY[gi], SET_R - SET_L - 24.f, SET_HH), &top, &sb);
+        if (gi == 3 && !g_remoteVer.empty()) {   // 关于：折叠时也用红点 + 小字提示有新版本
+            wchar_t hint[64];
+            swprintf(hint, 64, tr(S_UPDATEHINT), g_remoteVer.c_str());
+            float cy = g_setLay.hdrY[gi] + SET_HH * 0.5f;
+            SolidBrush hintBrush(g_pal.danger);
+            g.FillEllipse(&hintBrush, SET_L + 32.f, cy - 3.f, 6.f, 6.f);
+            Font fHint(SET_FONT_L, SFS(11.f), FontStyleRegular, UnitPixel);
+            g.DrawString(hint, -1, &fHint,
+                         RectF(SET_L + 44.f, g_setLay.hdrY[gi], SET_R - SET_L - 68.f, SET_HH), &top, &hintBrush);
+        }
+        DrawChevron(g, SET_R - 9.f, g_setLay.hdrY[gi] + SET_HH * 0.5f, (g_setFold & (1 << gi)) != 0, g_pal.sub);
     }
 
     wchar_t buf[32];
-    if (g_setFold & 1) {   // 通用：启动 / 界面
-        Font fv12(L"Microsoft YaHei UI", FS(12.f), FontStyleBold, UnitPixel);
-        g.DrawString(tr(S_AUTOSTART), -1, &fl, PointF(SET_L, SetRowY(0)), &tb);
+    if (g_setFold & 1) {   // 通用：开机自启 / 语言 / 字体大小 / 任务栏数值贴片
+        label(tr(S_AUTOSTART), SET_L, SetRowY(0), SET_ROW_H, SET_R - 44.f - 12.f, tb);
         ToggleTrack(g, SetToggleRect(0).X, SetToggleRect(0).Y, g_cfgStart != 0, g_dark);
 
         // 语言（点击整行循环 跟随系统 → 中文 → English）
-        g.DrawString(tr(S_LANG), -1, &fl, PointF(SET_L, SetRowY(1)), &tb);
+        label(tr(S_LANG), SET_L, SetRowY(1), SET_ROW_H, SET_R - 120.f - 12.f, tb);
         const wchar_t* lv = (g_langPref == 0) ? tr(S_FOLL) : (g_langPref == 1) ? L"中文" : L"English";
-        g.DrawString(lv, -1, &fv, SetLangValueRect(), &rgt, &tb);
+        g.DrawString(lv, -1, &fItem, SetLangValueRect(), &rgt, &tb);
 
-        // 第 7 行：字体大小（90–120%，步进 10%）
-        g.DrawString(tr(S_FONTS), -1, &fl, PointF(SET_L, SetRowY(2)), &tb);
+        // 字体大小（90–110%，步进 10%）
         swprintf(buf, 32, L"%d%%", g_fontPct);
-        g.DrawString(buf, -1, &fv12, SetFontValueRect(), &rgt, &tb);
-        RectF fm = SetFontMinusRect(), fp2 = SetFontPlusRect();
-        MiniButton(g, fm.X, fm.Y, false);
-        MiniButton(g, fp2.X, fp2.Y, true);
+        label(tr(S_FONTS), SET_L, SetRowY(2), SET_ROW_H, SetFontMinusRect().X - 12.f, tb);
+        g.DrawString(buf, -1, &fItem, SetFontValueRect(), &rgt, &tb);
+        MiniAt(g, SetFontMinusRect(), false);
+        MiniAt(g, SetFontPlusRect(), true);
 
-        // 第 11 行：任务栏数值贴片（可选）：无底框日/夜图标（跟随浅/深主题）、悬停名称+数值、滚轮调节、双击开面板
-        g.DrawString(tr(S_BADGE), -1, &fl, PointF(SET_L, SetRowY(3)), &tb);
+        // 任务栏数值贴片
+        label(tr(S_BADGE), SET_L, SetRowY(3), SET_ROW_H, SET_R - 44.f - 12.f, tb);
         ToggleTrack(g, SetToggleRect(3).X, SetToggleRect(3).Y, g_cfgBadge != 0, g_dark);
     }
 
-    if (g_setFold & 16) {  // 亮度与显示：自动调度 / 静止降暗 / 设备高级 / HDR
-        g.DrawString(tr(S_AUTOBR), -1, &fl, PointF(SET_L, SetAdvRowY(0)), &tb);
+    if (g_setFold & 16) {  // 亮度与显示：定时亮度 / 智能降暗 / 硬件与兼容
+        auto sub = [&](int sec, int id) {   // 子区标题（辅助说明层级）
+            g.DrawString(tr(id), -1, &fSub, RectF(SET_L, SetSecY(sec), SET_R - SET_L, SEC_H), &lft, &sb);
+        };
+
+        // —— 定时亮度 ——
+        sub(0, S_SEC_SCHED);
+        label(tr(S_AUTOBR), SET_L, SetAdvRowY(0), SET_ROW_H, SET_R - 44.f - 12.f, tb);
         ToggleTrack(g, SetAdvToggleRect(0).X, SetAdvToggleRect(0).Y, g_cfgAuto != 0, g_dark);
 
-        Font fv13(L"Microsoft YaHei UI", FS(13.f), FontStyleBold, UnitPixel);
-        Font fv12(L"Microsoft YaHei UI", FS(12.f), FontStyleBold, UnitPixel);   // 双列数值：12px 才放得下 "08:00" 不折行
-
-        // 第 2 行：静止降暗参数——左 降暗时间 / 右 降暗幅度，两列同排
-        g.DrawString(tr(S_IDLEDIMT), -1, &fl, PointF(SET_L, SetAdvRowY(2)), &tb);
-        g.DrawString(tr(S_IDLEDIMP), -1, &fs, PointF(216.f, SetAdvRowY(2) + 2), &sb);
-
-        swprintf(buf, 32, g_lang == 2 ? L"%d min" : L"%d 分", g_idleDimMin);
-        g.DrawString(buf, -1, &fv12, SetIdleMinValue(), &rgt, &tb);
-        MiniButton(g, SetIdleMinMinus().X, SetIdleMinMinus().Y, false);
-        MiniButton(g, SetIdleMinPlus().X, SetIdleMinPlus().Y, true);
-
-        swprintf(buf, 32, L"%d%%", g_idleDimPct);
-        g.DrawString(buf, -1, &fv12, SetIdlePctValue(), &rgt, &tb);
-        MiniButton(g, SetIdlePctMinus().X, SetIdlePctMinus().Y, false);
-        MiniButton(g, SetIdlePctPlus().X, SetIdlePctPlus().Y, true);
-
-        for (int i = 2; i <= 3; ++i) {
-            // 左列：时间；右列：到点后的目标亮度，两列同排
-            g.DrawString(i == 2 ? tr(S_STARTH) : tr(S_ENDH), -1, &fl, PointF(SET_L, SetAdvRowY(i+1)), &sb);
-            g.DrawString(i == 2 ? tr(S_DAYBR) : tr(S_NIGHTBR), -1, &fs, PointF(216.f, SetAdvRowY(i+1) + 2), &sb);
-
+        for (int i = 2; i <= 3; ++i) {   // 日间 / 夜间：开始时间一行、目标亮度一行（均为单列）
+            float yt = SetAdvRowY(3 + 5 * (i - 2)), yp = SetAdvRowY(4 + 5 * (i - 2));
             swprintf(buf, 32, L"%02d:00", i == 2 ? g_cfgStartH : g_cfgEndH);
-            g.DrawString(buf, -1, &fv12, SetTimeValueRect(i), &rgt, &tb);
-            MiniButton(g, SetTimeMinusRect(i).X, SetTimeMinusRect(i).Y, false);
-            MiniButton(g, SetTimePlusRect(i).X, SetTimePlusRect(i).Y, true);
+            wchar_t pb[16];
+            swprintf(pb, 16, L"%d%%", i == 2 ? g_dayPct : g_nightPct);
+            label(i == 2 ? tr(S_STARTH) : tr(S_ENDH), SET_L, yt, SET_ROW_H, SetTimeMinusRect(i).X - 12.f, tb);
+            label(i == 2 ? tr(S_DAYBR) : tr(S_NIGHTBR), SET_L, yp, SET_ROW_H, SetPctMinusRect(i).X - 12.f, tb);
+            g.DrawString(buf, -1, &fItem, SetTimeValueRect(i), &rgt, &tb);
+            MiniAt(g, SetTimeMinusRect(i), false);
+            MiniAt(g, SetTimePlusRect(i), true);
 
-            swprintf(buf, 32, L"%d%%", i == 2 ? g_dayPct : g_nightPct);
-            g.DrawString(buf, -1, &fv12, SetPctValueRect(i), &rgt, &tb);
-            MiniButton(g, SetPctMinusRect(i).X, SetPctMinusRect(i).Y, false);
-            MiniButton(g, SetPctPlusRect(i).X, SetPctPlusRect(i).Y, true);
+            g.DrawString(pb, -1, &fItem, SetPctValueRect(i), &rgt, &tb);
+            MiniAt(g, SetPctMinusRect(i), false);
+            MiniAt(g, SetPctPlusRect(i), true);
         }
-        // 第 6 行：左 DDC 间隔 / 右 步长
-        g.DrawString(tr(S_DDC), -1, &fl, PointF(SET_L, SetAdvRowY(5)), &tb);
-        swprintf(buf, 32, L"%d ms", g_cfgDelay);
-        g.DrawString(buf, -1, &fv13, SetDdcValue(), &rgt, &tb);
-        RectF dm = SetDdcMinus(), dp = SetDdcPlus();
-        MiniButton(g, dm.X, dm.Y, false);
-        MiniButton(g, dp.X, dp.Y, true);
-        g.DrawString(tr(S_STEP), -1, &fl, PointF(250.f, SetAdvRowY(5)), &tb);
-        swprintf(buf, 32, L"%d", g_step);
-        g.DrawString(buf, -1, &fv13, SetStepValue(), &rgt, &tb);
-        RectF sm = SetStepMinus(), sp = SetStepPlus();
-        MiniButton(g, sm.X, sm.Y, false);
-        MiniButton(g, sp.X, sp.Y, true);
 
-        // 第 7 行：软件调光（HDR 显示器用，自托盘迁入）
-        // 第 7 行：软件调光（值胶囊点击循环：关 → HDR 下自动 → 始终开启；自动态在 HDR 关闭后自动回退）
-        g.DrawString(tr(S_GAMMA), -1, &fl, PointF(SET_L, SetAdvRowY(6)), &tb);
+        // —— 智能降暗 ——
+        sub(1, S_SEC_DIM);
+        label(tr(S_IDLEDIM), SET_L, SetAdvRowY(1), SET_ROW_H, SET_R - 44.f - 12.f, tb);
+        ToggleTrack(g, SetAdvToggleRect(1).X, SetAdvToggleRect(1).Y, g_idleDim != 0, g_dark);
+
+        // 左 降暗时间 / 右 降暗至，两列同排
+        wchar_t pb[16];
+        swprintf(buf, 32, g_lang == 2 ? L"%d min" : L"%d 分", g_idleDimMin);
+        swprintf(pb, 16, L"%d%%", g_idleDimPct);
+        twoColLabels(tr(S_IDLEDIMT), tr(S_IDLEDIMP), SetAdvRowY(2), SetIdleMinValue().GetRight(), C2_L0 + 6.f,
+                     COL1_LABEL_SLACK + 2.f);
+        g.DrawString(buf, -1, &fItem, SetIdleMinValue(), &rgt, &tb);
+        MiniAt(g, SetIdleMinMinus(), false);
+        MiniAt(g, SetIdleMinPlus(), true);
+        g.DrawString(pb, -1, &fItem, SetIdlePctValue(), &rgt, &tb);
+        MiniAt(g, SetIdlePctMinus(), false);
+        MiniAt(g, SetIdlePctPlus(), true);
+
+        // —— 硬件与兼容 ——
+        sub(2, S_SEC_HW);
+
+        // 调光方式：三态值胶囊 + 动态副标题（说明项 48：主文字 + 副标题）
         {
+            float y = SetAdvRowY(6);
             RectF vr = SetGammaValueRect();
+            label(tr(S_GAMMA), SET_L, y, SET_MAIN_H, vr.X - 12.f, tb);
             GraphicsPath vp;
-            RoundRect(vp, vr, 13.f);
+            RoundRect(vp, vr, 14.f);
             SolidBrush vb(g_pal.pill);
             g.FillPath(&vb, &vp);
+            Pen vpen(g_pal.pillEdge, 1.f);
+            g.DrawPath(&vpen, &vp);
             const wchar_t* gv = (g_gammaDim == 0) ? tr(S_GM_OFF)
                               : (g_gammaDim == 2) ? tr(S_GM_AUTO) : tr(S_GM_ALWAYS);
-            g.DrawString(gv, -1, &fv13, vr, &cen, &tb);
+            g.DrawString(gv, -1, &fItem, vr, &cen, &tb);
+            const wchar_t* gh = (g_gammaDim == 0) ? tr(S_GM_HINT_HW)
+                              : (g_gammaDim == 2) ? tr(S_GM_HINT_AUTO) : tr(S_GM_HINT_SOFT);
+            // 副标题占行的下半区：右侧胶囊/开关都对齐在主文字行（上半区），副标题可用整行宽度
+            g.DrawString(gh, -1, &fSub, RectF(SET_L, y + SET_MAIN_H, SET_R - SET_L, SET_ROW2_H - SET_MAIN_H), &lft, &sb);
         }
 
-        // 第 8 行：精确熄屏（DDC 0xD6），默认关——MStar 方案显示器有永久损坏 OSD 的已知固件缺陷
-        g.DrawString(tr(S_DDCKILL), -1, &fl, PointF(SET_L, SetAdvRowY(7)), &tb);
-        ToggleTrack(g, SetAdvToggleRect(7).X, SetAdvToggleRect(7).Y, g_ddcOff != 0, g_dark);
+        // 系统 HDR 内容亮度：滑块（80–480 nit）。仅选中屏开启 HDR 时可调，否则置灰提示
+        {
+            float y = SetAdvRowY(10);
+            bool  en = HdrWlEnabled();
+            int   nits = g_hdrWlDrag ? g_hdrWlDragNits : HdrWlValue();
+            label(tr(S_HDRWL), SET_L, y, 26.f / UI_SCALE, SET_R - 130.f, en ? tb : sb);
+            wchar_t nb[24];
+            if (en) swprintf(nb, 24, L"%d nit", nits);
+            else    wcscpy(nb, L"—");
+            g.DrawString(nb, -1, &fItem, RectF(SET_R - 120.f, y, 120.f, 26.f / UI_SCALE), &rgt, en ? &tb : &sb);
 
-        // 第 1 行（紧跟按时调节）：静止自动降暗开关
-        ToggleTrack(g, SetAdvToggleRect(1).X, SetAdvToggleRect(1).Y, g_idleDim != 0, g_dark);
-        g.DrawString(tr(S_IDLEDIM), -1, &fl, PointF(SET_L, SetAdvRowY(1)), &tb);
+            RectF tkr = SetHdrWlTrackRect();
+            float cy = tkr.Y + tkr.Height / 2.f;
+            float th = 4.f / UI_SCALE;
+            float x0 = tkr.X + 8.f / UI_SCALE, x1 = tkr.GetRight() - 8.f / UI_SCALE;
+            GraphicsPath bt;
+            RoundRect(bt, RectF(x0, cy - th / 2, x1 - x0, th), th / 2);
+            SolidBrush bbg(en ? g_pal.track : MixC(g_pal.track, g_pal.bg2, 0.55f));
+            g.FillPath(&bbg, &bt);
+            if (en) {
+                float f = std::max(0.f, std::min(1.f, (float)(nits - HDR_WL_MIN) / (HDR_WL_MAX - HDR_WL_MIN)));
+                float kx = x0 + (x1 - x0) * f;
+                Color ac = g_pal.prog;                       // 浅色深海蓝 / 深色暖金（与进度弧同源）
+                GraphicsPath ft;
+                RoundRect(ft, RectF(x0, cy - th / 2, kx - x0, th), th / 2);
+                SolidBrush fb(ac);
+                g.FillPath(&fb, &ft);
+                // 滑钮：小新拟物圆（落影 + 白面 + 1px 描边）
+                float kr = 8.f / UI_SCALE;
+                RectF kn(kx - kr, cy - kr, kr * 2, kr * 2);
+                DrawNeumorphicShadow(g, kn, kr, 0.8f, 1.4f, 3.5f, g_neu.shadow, 5);
+                SolidBrush kb(g_dark ? MixC(g_neu.bgBase, Color(255, 255, 255, 255), 0.10f)
+                                     : Color(255, 255, 255, 255));
+                g.FillEllipse(&kb, kn);
+                Pen ke(g_pal.pillEdge, 1.f);
+                g.DrawEllipse(&ke, kn.X + 0.5f, kn.Y + 0.5f, kn.Width - 1.f, kn.Height - 1.f);
+            }
+            g.DrawString(en ? tr(S_HDRWL_HINT) : tr(S_HDRWL_OFF), -1, &fSub,
+                         RectF(SET_L, y + 44.f / UI_SCALE, SET_R - SET_L, 18.f / UI_SCALE), &lft, &sb);
+        }
 
+        // DDC 间隔 / 调节步进
+        wchar_t sb2[16];
+        swprintf(buf, 32, L"%d ms", g_cfgDelay);
+        swprintf(sb2, 16, L"%d", g_step);
+        twoColLabels(tr(S_DDC), tr(S_STEP), SetAdvRowY(5), SetDdcValue().GetRight(), C2_L0 + 8.f, COL1_LABEL_SLACK);
+        g.DrawString(buf, -1, &fItem, SetDdcValue(), &rgt, &tb);
+        MiniAt(g, SetDdcMinus(), false);
+        MiniAt(g, SetDdcPlus(), true);
+        g.DrawString(sb2, -1, &fItem, SetStepValue(), &rgt, &tb);
+        MiniAt(g, SetStepMinus(), false);
+        MiniAt(g, SetStepPlus(), true);
+
+        // 硬件熄屏 + 风险提示（默认关，说明项 48）
+        {
+            float y = SetAdvRowY(7);
+            RectF tg = SetAdvToggleRect(7);
+            label(tr(S_DDCKILL), SET_L, y, SET_MAIN_H, tg.X - 12.f, tb);
+            ToggleTrack(g, tg.X, tg.Y, g_ddcOff != 0, g_dark);
+            g.DrawString(tr(S_KILLWARN_SMALL), -1, &fSub,
+                         RectF(SET_L, y + SET_MAIN_H, SET_R - SET_L, SET_ROW2_H - SET_MAIN_H), &lft, &sb);
+        }
     }
 
     if (g_setFold & 2) {   // 全局快捷键
         for (int i = 0; i < 3; ++i) {
-            float y = SetHkY(i);
-            g.DrawString(i == 0 ? tr(S_UP) : i == 1 ? tr(S_DOWN) : tr(S_SHOWPILL), -1, &fl, PointF(SET_L, y + 6), &tb);
+            RectF kr = SetKeyRect(i), er = SetEditRect(i);
+            label(i == 0 ? tr(S_UP) : i == 1 ? tr(S_DOWN) : tr(S_SHOWPILL), SET_L, SetHkY(i), SET_ROW_H, kr.X - 12.f, tb);
 
-            RectF kr = SetKeyRect(i);
             GraphicsPath kp;
             RoundRect(kp, kr, 15.f);
             SolidBrush kb(g_pal.pill);
@@ -425,28 +666,25 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
             if (g_capSlot == i + 1) txt = tr(S_BINDHINT);
             else if (hv == 0)       txt = tr(S_UNBOUND);
             else                    txt = HotkeyText(hm, hv);
-            SolidBrush unboundBrush(g_pal.sub);
-            SolidBrush& tc = (g_capSlot == i + 1) ? acc : (hv == 0 ? unboundBrush : sb);
-            Font& kf = (g_capSlot == i + 1) ? fs : fl;
-            g.DrawString(txt.c_str(), -1, &kf, kr, &cen, &tc);
+            SolidBrush& tc = (g_capSlot == i + 1) ? acc : (hv == 0 ? unboundBrush : tb);
+            g.DrawString(txt.c_str(), -1, &fItem, kr, &cen, &tc);
 
-            RectF er = SetEditRect(i);
             GraphicsPath ep;
             RoundRect(ep, er, 15.f);
             SolidBrush eb(g_pal.pill);
             g.FillPath(&eb, &ep);
             Pen epn(g_pal.pillEdge, 1.f);
             g.DrawPath(&epn, &ep);
-            g.DrawString(g_capSlot == i + 1 ? tr(S_CANCEL) : tr(S_MODIFY), -1, &fs, er, &cen, &tb);
+            g.DrawString(g_capSlot == i + 1 ? tr(S_CANCEL) : tr(S_MODIFY), -1, &fItem, er, &cen, &tb);
         }
     }
 
-    if (g_setFold & 4) {   // 鼠标与键盘：三个开关（与页首开关同款绘制与命中矩形）+ 校准滚轮图标
-        g.DrawString(tr(S_WHEELTRAY), -1, &fl, PointF(SET_L, SetMouseRowY(0)), &tb);
-        g.DrawString(tr(S_WHEELPANEL), -1, &fl, PointF(SET_L, SetMouseRowY(1)), &tb);
+    if (g_setFold & 4) {   // 鼠标与键盘：三个开关
+        static const int ids[3] = { S_WHEELTRAY, S_WHEELPANEL, S_KEYBRIGHT };
+        for (int i = 0; i < 3; ++i)
+            label(tr(ids[i]), SET_L, SetMouseRowY(i), SET_ROW_H, SET_R - 44.f - 12.f, tb);
         ToggleTrack(g, SetMouseToggleRect(0).X, SetMouseToggleRect(0).Y, g_wheelTray != 0, g_dark);
         ToggleTrack(g, SetMouseToggleRect(1).X, SetMouseToggleRect(1).Y, g_wheelPanel != 0, g_dark);
-        g.DrawString(tr(S_KEYBRIGHT), -1, &fl, PointF(SET_L, SetMouseRowY(2)), &tb);
         ToggleTrack(g, SetMouseToggleRect(2).X, SetMouseToggleRect(2).Y, g_keyBright != 0, g_dark);
     }
 
@@ -456,8 +694,8 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
 }
 
 void DrawSettingsStatus(Graphics& g, int /*W*/, int H){
-    SolidBrush sb(g_pal.sub);
-    Font fs(L"Microsoft YaHei UI", FS(13.5f), FontStyleRegular, UnitPixel);
+    Font fs(SET_FONT_L, SFS(11.f), FontStyleRegular, UnitPixel);
+    SolidBrush sb(CAux());
     SolidBrush eb(g_pal.danger);
     SolidBrush* msgBrush = &sb;
     const wchar_t* msg = tr(S_SIG);
@@ -470,80 +708,81 @@ void DrawSettingsStatus(Graphics& g, int /*W*/, int H){
     } else if (g_hookDead) {
         msg = tr(S_HOOKFAIL); msgBrush = &eb;
     }
-    g.DrawString(msg, -1, &fs, PointF(SET_L, H - 40.f), msgBrush);
-    StringFormat rgt;
+    // 状态行：底边距 16，文字行高 16，与可滚动内容区之间留 8
+    float y = (float)H - SET_FOOT_H + 8.f / UI_SCALE, h = 16.f / UI_SCALE;
+    StringFormat lft, rgt(&lft);
+    lft.SetLineAlignment(StringAlignmentCenter);
+    lft.SetFormatFlags(StringFormatFlagsNoWrap);
+    lft.SetTrimming(StringTrimmingEllipsisCharacter);
     rgt.SetAlignment(StringAlignmentFar);
+    g.DrawString(msg, -1, &fs, RectF(SET_L, y, SET_R - SET_L - 90.f, h), &lft, msgBrush);
     wchar_t vb[32];
     swprintf(vb, 32, L"v%ls", APP_VERSION);
-    g.DrawString(vb, -1, &fs, RectF(SET_R - 80.f, H - 40.f, 80.f, 16.f), &rgt, &sb);
+    g.DrawString(vb, -1, &fs, VersionHitRect(H), &rgt, &sb);
 }
 
-float CalRowY(int i){ return 128.f + i * 52.f; }
+// ---- 校准页（单屏偏移）：沿用设置页同一套外边距 / 行高 / 字体层级 ----
+static const float CAL_TOP = SET_VIEW_TOP + 28.f / UI_SCALE;   // 说明行（68）之下 28
 
-RectF  CalMinusRect(int i){ return RectF(236.f, CalRowY(i) - 4.f, 30.f, 30.f); }
+float CalRowY(int i){ return CAL_TOP + i * SET_ROW; }
 
-RectF  CalPlusRect(int i){ return RectF(344.f, CalRowY(i) - 4.f, 30.f, 30.f); }
+RectF  CalMinusRect(int i){ return MbHit(MB_MINUS_X, CalRowY(i), SET_ROW_H); }
 
-RectF  CalResetRect(){ return RectF(SET_L, CalRowY((int)g_mons.size()) + 2.f, 130.f, 30.f); }
+RectF  CalPlusRect(int i){ return MbHit(MB_PLUS_X, CalRowY(i), SET_ROW_H); }
+
+RectF  CalResetRect(){ return RectF(SET_L, MidOf(CalRowY((int)g_mons.size()), SET_ROW_H, 30.f), 130.f, 30.f); }
+
+int  CalibContentEnd(){
+    return (int)ceilf(CalRowY((int)g_mons.size()) + SET_ROW_H + SET_BOT_M);
+}
 
 void DrawCalibChrome(Graphics& g, int W, int /*H*/){
-    SolidBrush tb(g_pal.text);
-    SolidBrush sb(g_pal.sub);
-    Font ft(L"Microsoft YaHei UI", FS(22.f), FontStyleBold, UnitPixel);
-    Font fs(L"Microsoft YaHei UI", FS(12.f), FontStyleRegular, UnitPixel);
+    DrawTitleBar(g, W, S_OFFPG);
+    Font fs(SET_FONT_L, SFS(11.f), FontStyleRegular, UnitPixel);
+    SolidBrush sb(CAux());
     StringFormat cen;
     cen.SetAlignment(StringAlignmentCenter);
     cen.SetLineAlignment(StringAlignmentCenter);
-    g.DrawString(tr(S_BACK), -1, &fs, PointF(28, 18), &sb);
-    g.DrawString(tr(S_OFFPG), -1, &ft, RectF(0, 46, (float)W, 32), &cen, &tb);
-    g.DrawString(tr(S_OFFHINT), -1, &fs, RectF(0, 80, (float)W, 16), &cen, &sb);
-    Pen sep(g_pal.pillEdge, 1.f);
-    g.DrawLine(&sep, SET_L, 102.f, SET_R, 102.f);
+    cen.SetFormatFlags(StringFormatFlagsNoWrap);
+    g.DrawString(tr(S_OFFHINT), -1, &fs, RectF(SET_L, SET_VIEW_TOP, SET_R - SET_L, 20.f / UI_SCALE), &cen, &sb);
 }
 
 void DrawCalibContent(Graphics& g, int /*W*/, int /*H*/){
-    SolidBrush tb(g_pal.text);
-    SolidBrush sb(g_pal.sub);
+    SolidBrush tb(CItem()), sb(CAux());
     SolidBrush acc(g_dark ? g_pal.prog : g_pal.progDot);
-    Font fb(L"Microsoft YaHei UI", FS(14.f), FontStyleRegular, UnitPixel);
-    Font fs(L"Microsoft YaHei UI", FS(12.f), FontStyleRegular, UnitPixel);
-    Font fv(L"Microsoft YaHei UI", FS(15.f), FontStyleBold, UnitPixel);
+    Font fItem(SET_FONT_L, SFS(13.f), FontStyleRegular, UnitPixel);
 
     StringFormat lft;
     lft.SetLineAlignment(StringAlignmentCenter);
     lft.SetFormatFlags(StringFormatFlagsNoWrap);
     lft.SetTrimming(StringTrimmingEllipsisCharacter);
-    StringFormat rgt;
+    StringFormat rgt(&lft);
     rgt.SetAlignment(StringAlignmentFar);
-    rgt.SetLineAlignment(StringAlignmentCenter);
-    StringFormat cen;
+    StringFormat cen(&lft);
     cen.SetAlignment(StringAlignmentCenter);
-    cen.SetLineAlignment(StringAlignmentCenter);
-    Pen border(g_pal.pillEdge, 1.f);
 
     for (int i = 0; i < (int)g_mons.size(); ++i) {
         float y = CalRowY(i);
-        std::wstring name = g_mons[i].name;
-        if (name.size() > 14) name = name.substr(0, 13) + L"…";
-        RectF nr(SET_L, y - 4.f, 192.f, 30.f);
-        g.DrawString(name.c_str(), -1, &fb, nr, &lft, &tb);
+        RectF mr = CalMinusRect(i), pr = CalPlusRect(i);
+        RectF val = ValueRect(VAL_R, y, SET_ROW_H);
+        g.DrawString(g_mons[i].name.c_str(), -1, &fItem, RectF(SET_L, y, val.X - 12.f - SET_L, SET_ROW_H), &lft, &tb);
 
-        MiniButton(g, CalMinusRect(i).X, CalMinusRect(i).Y, false);
-        MiniButton(g, CalPlusRect(i).X, CalPlusRect(i).Y, true);
+        MiniAt(g, mr, false);
+        MiniAt(g, pr, true);
 
         wchar_t vb[12];
         int off = g_mons[i].off;
         if (off > 0) swprintf(vb, 12, L"+%d", off);
         else swprintf(vb, 12, L"%d", off);
         SolidBrush& vbr = off ? acc : sb;
-        g.DrawString(vb, -1, &fv, RectF(274.f, y - 4.f, 50.f, 30.f), &rgt, &vbr);
+        g.DrawString(vb, -1, &fItem, val, &rgt, &vbr);
     }
 
     GraphicsPath rp;
     RoundRect(rp, CalResetRect(), 15.f);
     SolidBrush rb(g_pal.pill);
     g.FillPath(&rb, &rp);
+    Pen border(g_pal.pillEdge, 1.f);
     g.DrawPath(&border, &rp);
-    g.DrawString(tr(S_OFFRESET), -1, &fs, CalResetRect(), &cen, &tb);
+    g.DrawString(tr(S_OFFRESET), -1, &fItem, CalResetRect(), &cen, &tb);
 }
-

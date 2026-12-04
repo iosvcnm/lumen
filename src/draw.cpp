@@ -143,6 +143,75 @@ float cx, float y, float track){
     }
 }
 
+// —— 字标：系统无衬线 SemiBold 小写 lumen + 适度宽字距，3 层微偏移内雕 ——
+// 直接绘入静态层缓存（g_baseBmp，仅 DPI/主题/尺寸变化时重建），运行时零额外开销。
+// 字体逐级回退：Segoe UI Semibold → Segoe UI Bold → Microsoft YaHei UI Bold
+static const FontFamily* LogoFamily(int& style){
+    static FontFamily*  fam  = nullptr;
+    static int          sty  = FontStyleRegular;
+    static bool         done = false;
+    if (!done) {
+        done = true;
+        struct Cand { const wchar_t* name; int style; };
+        const Cand cands[3] = {
+            { L"Segoe UI Semibold",     FontStyleRegular },
+            { L"Segoe UI",               FontStyleBold   },
+            { L"Microsoft YaHei UI",     FontStyleBold   },
+        };
+        for (const Cand& c : cands) {
+            FontFamily* f = new FontFamily(c.name);
+            if (f->GetLastStatus() == Ok) { fam = f; sty = c.style; break; }
+            delete f;
+        }
+    }
+    style = sty;
+    return fam;
+}
+
+// 3D 陶瓷内雕：左上 (-1,-1) 暗影 → 右下 (+1,+1) 高光 → 原位柔和主体色
+void DrawWordmark(Graphics& g, float cx, float cy){
+    int style = FontStyleBold;
+    const FontFamily* fam = LogoFamily(style);
+    if (!fam) return;
+    const float  size  = 29.f;    // 逻辑 px：紧凑字号
+    const float  track = 5.f;     // 字距（逻辑 px）
+    const wchar_t word[6] = L"lumen";
+    Font        f(fam, size, style, UnitPixel);
+    StringFormat typ(StringFormat::GenericTypographic());   // 排版度量：无内边距，字距可控
+    typ.SetFormatFlags(StringFormatFlagsNoClip | StringFormatFlagsNoWrap);
+
+    // 逐字测量并排布（GDI+ 无字距属性，逐字绘制等价于均匀加宽字距）
+    float adv[5], total = 0.f;
+    for (int i = 0; i < 5; ++i) {
+        RectF m;
+        g.MeasureString(word + i, 1, &f, PointF(0, 0), &typ, &m);
+        adv[i] = m.Width;
+        total += m.Width + track;
+    }
+    total -= track;
+    const float x0 = cx - total * 0.5f;
+    // 竖直：以墨迹视觉中心（约基线上方 0.36em，x-height 与 ascender 之间）对齐 cy
+    const float em     = (float)fam->GetEmHeight(style);
+    const float ascent = em > 0.f ? (float)fam->GetCellAscent(style) * size / em : size * 0.8f;
+    const float top    = cy + 0.36f * size - ascent;
+
+    auto paint = [&](float dx, float dy, Color c) {
+        SolidBrush b(c);
+        float x = x0;
+        for (int i = 0; i < 5; ++i) {
+            g.DrawString(word + i, 1, &f, PointF(x + dx, top + dy), &typ, &b);
+            x += adv[i] + track;
+        }
+    };
+    TextRenderingHint old = g.GetTextRenderingHint();
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    paint(-1.f, -1.f, g_dark ? Color(0xAA, 0x05, 0x08, 0x0D) : Color(0x55, 0x8B, 0x9B, 0xB6));   // 左上暗影
+    paint( 1.f,  1.f, g_dark ? Color(0x33, 0x6C, 0x86, 0xA6) : Color(0xDD, 0xFF, 0xFF, 0xFF));   // 右下高光
+    // 主体：日间 = 进度弧同款海蓝，夜间 = 刻度/进度条同款暖金
+    paint( 0.f,  0.f, g_dark ? Color(0xFF, 0xF2, 0xBE, 0x63) : Color(0xFF, 0x5B, 0x9C, 0xE4));
+    g.SetTextRenderingHint(old);
+}
+
 void AddSquirclePath(GraphicsPath& p, RectF r, float radius){
     float x0 = r.X, y0 = r.Y, x1 = r.GetRight(), y1 = r.GetBottom();
     float rad = std::min(radius, std::min(r.Width, r.Height) * 0.5f);
@@ -259,10 +328,19 @@ void DrawRecessedTrackWell(Graphics& g){
     ring.AddEllipse(KNOB_CX - WELL_OUTER, KNOB_CY - WELL_OUTER, WELL_OUTER * 2, WELL_OUTER * 2);
     ring.AddEllipse(KNOB_CX - WELL_INNER, KNOB_CY - WELL_INNER, WELL_INNER * 2, WELL_INNER * 2);
     ring.SetFillMode(FillModeAlternate);
-    SolidBrush w(g_neu.trackWell);
+    // 凹槽底色加深一档，强化"刻进面板"的凹陷感
+    SolidBrush w(MixC(g_neu.trackWell, g_neu.shadow, 0.18f));
     g.FillPath(&w, &ring);
-    DrawInnerShadowClip(g, ring, 1.4f, 1.8f, 8.f, g_neu.shadow, 5);
+    // 槽内左上内阴影（强化）
+    DrawInnerShadowClip(g, ring, 1.6f, 2.0f, 9.f, g_neu.shadow, 6);
+    // 槽内右下反光
     DrawInnerShadowClip(g, ring, -1.0f, -1.4f, 5.f, g_neu.highlight, 4);
+    // 槽外右下 1px 白亮反光：凹槽外壁右下缘受左上光照产生的高光
+    {
+        float rr = WELL_OUTER + 1.f;
+        Pen rimHi(MixC(g_neu.highlight, g_neu.bgBase, 0.35f), 1.f);
+        g.DrawArc(&rimHi, KNOB_CX - rr, KNOB_CY - rr, rr * 2, rr * 2, -35.f, 110.f);
+    }
 }
 
 Bitmap* LoadPngFromResource(HINSTANCE hInst, int resId){
@@ -288,46 +366,58 @@ Bitmap* LoadPngFromResource(HINSTANCE hInst, int resId){
 }
 
 void DrawDialBase(Graphics& g){
+    // 旧版 3D 底图（轨道槽 + 立体旋钮原样保留），只用居中正圆裁掉最外层 Squircle 方形底座
     if (!g_dialBmp || g_dialBmpDark != g_dark) {
         delete g_dialBmp;
         g_dialBmp = LoadPngFromResource(GetModuleHandleW(nullptr),
                                         g_dark ? IDR_DIAL_DARK : IDR_DIAL_LIGHT);
         g_dialBmpDark = g_dark;
     }
-    if (!g_dialBmp) {
-        RectF housing(KNOB_CX - NEU_HOUSING_R, KNOB_CY - NEU_HOUSING_R,
-                      NEU_HOUSING_R * 2, NEU_HOUSING_R * 2);
-        DrawSquircleHousing(g, housing, NEU_HOUSING_RAD);
+    if (!g_dialBmp) {                         // 兜底：底图资源缺失时纯 GDI+ 同心绘制
         DrawRecessedTrackWell(g);
-        DrawPhysicalKnob(g);
+        DrawKnobBase(g);
         return;
     }
+    RectF circ(KNOB_CX - DIAL_CLIP_R, KNOB_CY - DIAL_CLIP_R, DIAL_CLIP_R * 2, DIAL_CLIP_R * 2);
+    // 正圆外缘：135° 柔和圆形投影，让圆形轨道台面融进面板背景
+    DrawNeumorphicShadow(g, circ, DIAL_CLIP_R, 3.f, 5.f, 9.f,
+                         g_dark ? Color(0xAA, 0x04, 0x07, 0x0C) : g_neu.shadow, 9);
+
     InterpolationMode im = g.GetInterpolationMode();
     PixelOffsetMode  pm = g.GetPixelOffsetMode();
     g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-    // 深色：先在外唇边外侧烘焙 12px 右下深投影（必须在底图之前，否则会盖住底座）
-    if (g_dark) {
-        float hs = DIAL_CANVAS * 0.41f;          // 实际外唇边半边长 = dialRect 宽高的 82%/2
-        float hr = DIAL_CANVAS * 0.82f * 0.22f;  // 圆角半径 ≈ 边长 22%
-        RectF lipRect(KNOB_CX - hs, KNOB_CY - hs, hs * 2, hs * 2);
-        DrawNeumorphicShadow(g, lipRect, hr, 4.f, 6.f, 12.f,
-                             Color(0xAA, 0x04, 0x07, 0x0C), 9, 1.0f);
+    {
+        // 居中正圆路径裁剪：方形底座的四条边与四个圆角全部落在裁剪之外
+        GraphicsPath clip;
+        clip.AddEllipse(circ);
+        GraphicsState st = g.Save();
+        g.SetClip(&clip);
+        g.DrawImage(g_dialBmp, RectF(KNOB_CX - DIAL_CANVAS * 0.5f, KNOB_CY - DIAL_CANVAS * 0.5f,
+                                     DIAL_CANVAS, DIAL_CANVAS));
+        g.Restore(st);
     }
-    g.DrawImage(g_dialBmp, RectF(KNOB_CX - DIAL_CANVAS * 0.5f, KNOB_CY - DIAL_CANVAS * 0.5f,
-                                 DIAL_CANVAS, DIAL_CANVAS));
-    if (g_dark) {
-        // 内侧 2.5px 135° 高光斜坡：左上冷灰蓝 → 右下全透明，贴合底图实际 Squircle 外唇边
-        float hs = DIAL_CANVAS * 0.41f;
-        float hr = DIAL_CANVAS * 0.82f * 0.22f;
-        GraphicsPath lip;
-        AddSquirclePath(lip, RectF(KNOB_CX - hs, KNOB_CY - hs, hs * 2, hs * 2), hr);
-        LinearGradientBrush lg(PointF(KNOB_CX - hs, KNOB_CY - hs),
-                               PointF(KNOB_CX + hs, KNOB_CY + hs),
-                               Color(0x55, 0x5E, 0x7A, 0x9E), Color(0, 0, 0, 0));
-        Pen lp(&lg, 2.5f);
-        g.DrawPath(&lp, &lip);
+    g.SetInterpolationMode(im);
+    g.SetPixelOffsetMode(pm);
+    // 正圆外缘 1px 极淡轮廓：交代圆形台面的边界，不形成描边感
+    Pen edge(Color((BYTE)(g_dark ? 60 : 70), g_neu.shadow.GetR(), g_neu.shadow.GetG(), g_neu.shadow.GetB()), 1.f);
+    g.DrawEllipse(&edge, circ);
+}
+
+void DrawKnobBase(Graphics& g){
+    if (!g_knobBmp || g_knobBmpDark != g_dark) {
+        delete g_knobBmp;
+        g_knobBmp = LoadPngFromResource(GetModuleHandleW(nullptr),
+                                        g_dark ? IDR_KNOB_DARK : IDR_KNOB_LIGHT);
+        g_knobBmpDark = g_dark;
     }
+    if (!g_knobBmp) { DrawPhysicalKnob(g); return; }   // 兜底
+    InterpolationMode im = g.GetInterpolationMode();
+    PixelOffsetMode  pm = g.GetPixelOffsetMode();
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+    g.DrawImage(g_knobBmp, RectF(KNOB_CX - KNOB_CANVAS * 0.5f, KNOB_CY - KNOB_CANVAS * 0.5f,
+                                 KNOB_CANVAS, KNOB_CANVAS));
     g.SetInterpolationMode(im);
     g.SetPixelOffsetMode(pm);
 }
@@ -335,8 +425,7 @@ void DrawDialBase(Graphics& g){
 void DrawDialHoles(Graphics& g){
     const int N = DIAL_N;
     for (int i = 0; i < N; ++i) {
-        double t = 210.0 + 300.0 * i / (N - 1);
-        double a = (t - 90.0) * PI / 180.0;
+        double a = (ARC_START + ARC_SPAN * i / (N - 1)) * PI / 180.0;
         float x = KNOB_CX + DIAL_DOT_R * (float)cos(a);
         float y = KNOB_CY + DIAL_DOT_R * (float)sin(a);
         const float r = DOT_BASE_R * 0.72f;   // 未激活孔略小于激活点
@@ -401,20 +490,20 @@ void DrawPhysicalKnob(Graphics& g){
 }
 
 void DrawEngravedCenterIcon(Graphics& g){
-    const float R = 46.f * DIAL_SCALE;
+    const float R = ICON_R;
     Pen ringSh(Color((BYTE)(g_dark ? 45 : 38), g_neu.shadow.GetR(),
                      g_neu.shadow.GetG(), g_neu.shadow.GetB()), 1.f);
     g.DrawEllipse(&ringSh, KNOB_CX - R, KNOB_CY - R, R * 2, R * 2);
     Pen ringHi(Color((BYTE)(g_dark ? 34 : 120), 255, 255, 255), 1.f);
     g.DrawArc(&ringHi, KNOB_CX - R, KNOB_CY - R, R * 2, R * 2, -20, 115);
 
-    const float IR = 28.f * DIAL_SCALE;
+    const float IR = ICON_IR;
     Color base = g_pal.icon;
     Color dk = MixC(base, g_neu.shadow, 0.75f);
     Color lt = MixC(base, g_neu.highlight, 0.85f);
     if (g_dark) {
         GraphicsPath gp;
-        float glR = 48.f * DIAL_SCALE;
+        float glR = ICON_R * 1.15f;
         gp.AddEllipse(KNOB_CX - glR, KNOB_CY - glR, glR * 2, glR * 2);
         PathGradientBrush pgb(&gp);
         pgb.SetCenterColor(Color(58, base.GetR(), base.GetG(), base.GetB()));
@@ -516,11 +605,57 @@ void DrawNeuCircle(Graphics& g, float cx, float cy, float r, bool hot, bool pres
     }
 }
 
-void DrawPanelStatic(Graphics& g, int W, int H){
+// 同色系新拟物胶囊本体（显示器下拉框 / HDR 开关共用）：与底座同色系，不做彩色填充。
+// inset=false：微凸（右下柔投影 + 左上受光渐变）；inset=true：微凹（左上内阴影 + 右下内反光）
+static void DrawNeuPillBody(Graphics& g, RectF r, bool inset, bool hot){
+    GraphicsPath p;
+    AddSquirclePath(p, r, r.Height / 2.f);
+    if (!inset) {
+        DrawNeumorphicShadow(g, r, r.Height / 2.f, 1.5f, 2.5f, 6.f, g_neu.shadow, 6);
+        LinearGradientBrush body(PointF(r.X, r.Y), PointF(r.GetRight(), r.GetBottom()),
+                                 MixC(g_neu.bgBase, g_neu.highlight, hot ? 0.50f : 0.35f),
+                                 MixC(g_neu.bgBase, g_neu.shadow, 0.10f));
+        g.FillPath(&body, &p);
+    } else {
+        LinearGradientBrush body(PointF(r.X, r.Y), PointF(r.GetRight(), r.GetBottom()),
+                                 MixC(g_neu.bgBase, g_neu.shadow, hot ? 0.14f : 0.10f),
+                                 MixC(g_neu.bgBase, g_neu.highlight, hot ? 0.10f : 0.06f));
+        g.FillPath(&body, &p);
+        DrawInnerShadowClip(g, p, 1.2f, 1.6f, 5.f, g_neu.shadow, 5);
+        DrawInnerShadowClip(g, p, -0.9f, -1.2f, 4.f, g_neu.highlight, 4);
+    }
+}
+
+// HDR 字形：与字标同一字族，在 box 内按墨迹包围盒精确居中；outline 非空时先描一圈 1px 微边再填充
+static void DrawHdrGlyphs(Graphics& g, const RectF& box, Color fill, const Color* outline){
+    int style = FontStyleBold;
+    const FontFamily* fam = LogoFamily(style);
+    if (!fam) return;
+    const float size = 15.f;
+    GraphicsPath tp;
+    tp.AddString(L"HDR", -1, fam, style, size, PointF(0, 0), nullptr);
+    RectF b;
+    tp.GetBounds(&b);
+    Matrix m;
+    m.Translate(box.X + (box.Width - b.Width) * 0.5f - b.X,
+                box.Y + (box.Height - b.Height) * 0.5f - b.Y);
+    tp.Transform(&m);
+    if (outline) {
+        Pen op(*outline, 1.f);
+        op.SetLineJoin(LineJoinRound);
+        g.DrawPath(&op, &tp);
+    }
+    SolidBrush fb(fill);
+    g.FillPath(&fb, &tp);
+}
+
+// 面板卡片：平坦哑光底色 + 1px 淡轮廓（主面板与设置页共用同一函数，保证两者完全一致）。
+// 不做四边枕形内阴影 / 内高光：主体保持平整平面。
+void FillPanelCard(Graphics& g, int W, int H){
     GraphicsPath card;
     RoundRect(card, RectF(0, 0, (float)W, (float)H), 40.f);
     if (g_dark) {
-        // 深色：垂直渐变（顶部略亮 → 底部更深），衬托 dial_dark.png 底座自身投影
+        // 深色：垂直渐变（顶部略亮 → 底部更深）
         LinearGradientBrush bg(PointF(0, 0), PointF(0.f, (float)H),
                                Color(0xFF, 0x23, 0x30, 0x40),
                                Color(0xFF, 0x17, 0x20, 0x2B));
@@ -539,13 +674,14 @@ void DrawPanelStatic(Graphics& g, int W, int H){
         Pen rp(&rim, 1.f);
         g.DrawPath(&rp, &card);
     }
-    CardInsetShadow(g, W, H);
+}
 
-    SolidBrush tb(g_pal.text);
-    Font brand(L"Consolas", 19, FontStyleBold, UnitPixel);
-    DrawTracked(g, L"lumen", brand, tb, W / 2.f, 24.f, 5.0f);
+void DrawPanelStatic(Graphics& g, int W, int H){
+    FillPanelCard(g, W, H);
+    // 顶部字标：SemiBold 小写 lumen，3 层微偏移内雕（与旋钮凹槽顶部、面板上缘等距）
+    DrawWordmark(g, W / 2.f, LOGO_CY);
 
-    // —— 3D 底座（PNG 预烘焙）→ 未激活刻度孔 → 内雕中心图标 ——
+    // —— 纯 GDI+ 同心旋钮：凹槽环 → 点阵孔 → 中心图标 ——
     {
         DrawDialBase(g);
         DrawDialHoles(g);
@@ -572,11 +708,11 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
     // 旋钮暖金环境漫反射（仅深色）：围绕当前角度的大半径低透明光晕，随亮度方向移动。
     // 必须放动态层——静态层缓存不随 g_val 重建，画在那里光晕不会跟随刻度。
     if (g_dark && g_val > 0) {
-        double ga = (210.0 + g_val / 100.0 * 300.0 - 90.0) * PI / 180.0;
+        double ga = (ARC_START + ARC_SPAN * g_val / 100.0) * PI / 180.0;
         float gd = DIAL_DOT_R * 0.68f;
         float gx = KNOB_CX + gd * (float)cos(ga);
         float gy = KNOB_CY + gd * (float)sin(ga);
-        float gr = 74.f * DIAL_SCALE;
+        float gr = KNOB_CAP_R * 0.85f;
         GraphicsPath gp;
         gp.AddEllipse(gx - gr, gy - gr, gr * 2, gr * 2);
         PathGradientBrush pg(&gp);
@@ -588,15 +724,93 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
         g.FillPath(&pg, &gp);
     }
 
-    // 激活刻度：起点→当前点半径 0.75x→1.15x、Alpha 65%→100% 的渐进强弱；当前点 1.35x 作焦点
+    // 外层凹陷弧槽（画在蓝条之前）：与蓝条同 (cx,cy)/R_arc/起止角，圆头弧经 Widen 展宽成槽；
+    // 槽内做真实内凹——左上内壁受影、右下内壁反光，蓝条随后居中嵌在槽底
     {
+        auto buildGroove = [](GraphicsPath& p) {
+            p.AddArc(KNOB_CX - ARC_R, KNOB_CY - ARC_R, ARC_R * 2, ARC_R * 2, ARC_START, ARC_SPAN);
+            Pen gp(Color(255, 0, 0, 0), W_GROOVE);
+            gp.SetStartCap(LineCapRound);
+            gp.SetEndCap(LineCapRound);
+            p.Widen(&gp);
+        };
+        GraphicsPath groove;
+        buildGroove(groove);
+        Color grooveBase = g_dark ? Color(255, 0x09, 0x0E, 0x15) : Color(255, 0xD2, 0xDC, 0xE8);
+        SolidBrush gb(grooveBase);
+        g.FillPath(&gb, &groove);
+        // 深色：凹槽外唇边 1px 微弱冷灰蓝反光，让槽与金条对比更锐利
+        if (g_dark) {
+            float lr = ARC_R + W_GROOVE * 0.5f + 0.5f;
+            Pen lip(Color(0x38, 0x6A, 0x85, 0xA8), 1.f);
+            g.DrawArc(&lip, KNOB_CX - lr, KNOB_CY - lr, lr * 2, lr * 2, ARC_START, ARC_SPAN);
+        }
+
+        GraphicsState gst = g.Save();
+        g.SetClip(&groove);
+        // 内壁深度：3 层渐变偏移（全部用填充，避免对 Widen 路径描边时画到槽中线）。
+        // 每层 = 整槽铺 1/3 透明度 → 同一路径朝对侧偏移后用槽底色盖回，只留一条边带；
+        // 偏移 3.5 → 2.5 → 1.5 逐层叠加，最内壁三色叠加最浓，向外逐级衰减
+        const float offs[3] = { 3.5f, 2.5f, 1.5f };
+        auto band = [&](float dx, float dy, Color c) {
+            SolidBrush lb(Color((BYTE)(c.GetAlpha() / 3), c.GetR(), c.GetG(), c.GetB()));
+            for (float o : offs) {
+                g.FillPath(&lb, &groove);
+                GraphicsPath shift;
+                buildGroove(shift);
+                Matrix m;
+                m.Translate(dx * o, dy * o);
+                shift.Transform(&m);
+                g.FillPath(&gb, &shift);
+            }
+        };
+        // 左上内壁受影（条带露在左上 → 路径向右下偏移）
+        band(1.f, 1.f, g_dark ? Color(0xDD, 0x03, 0x05, 0x08) : Color(0x88, 0x83, 0x97, 0xB0));
+        // 右下内壁反光
+        band(-1.f, -1.f, g_dark ? Color(0x44, 0x6E, 0x88, 0xAA) : Color(0xCC, 0xFF, 0xFF, 0xFF));
+        g.Restore(gst);   // = ResetClip + 还原之前状态
+    }
+
+    // 进度条（外轨）：钟面 210° 起顺时针 300°×pct，圆头；居中嵌在凹陷弧槽底，两侧露出槽底
+    if (g_val > 0) {
+        const float barW = g_dark ? ARC_W_DARK : ARC_W;
+        RectF arcRect(KNOB_CX - ARC_R, KNOB_CY - ARC_R, ARC_R * 2, ARC_R * 2);
+        double sweep = ARC_SPAN * g_val / 100.0;
+        if (sweep > 360.0) sweep = 360.0;
+        if (g_dark) {
+            // 深色：外发光先画、收紧到只比金条宽 3.5px（不糊开），再压上金条本体
+            Pen glow(Color(0x66, 0xE5, 0x9E, 0x34), barW + 3.5f);
+            glow.SetStartCap(LineCapRound);
+            glow.SetEndCap(LineCapRound);
+            g.DrawArc(&glow, arcRect, ARC_START, (REAL)sweep);
+        }
+        Color a1 = g_dark ? Color(255, 0xFF, 0xD8, 0x7D) : Color(255, 0x93, 0xC9, 0xFA);
+        Color a2 = g_dark ? Color(255, 0xE5, 0x9E, 0x34) : Color(255, 0x5B, 0x9C, 0xE4);
+        LinearGradientBrush ag(PointF(arcRect.X, arcRect.Y), PointF(arcRect.GetRight(), arcRect.GetBottom()), a1, a2);
+        Pen arcPen(&ag, barW);
+        arcPen.SetStartCap(LineCapRound);
+        arcPen.SetEndCap(LineCapRound);
+        g.DrawArc(&arcPen, arcRect, ARC_START, (REAL)sweep);
+        if (!g_dark) {
+            // 浅色：顶部内缘 1px 半透明白高光弧
+            float hr = ARC_R - barW * 0.5f;
+            RectF hiRect(KNOB_CX - hr, KNOB_CY - hr, hr * 2, hr * 2);
+            Pen hi(Color(0x66, 0xFF, 0xFF, 0xFF), 1.f);
+            hi.SetStartCap(LineCapRound);
+            hi.SetEndCap(LineCapRound);
+            g.DrawArc(&hi, hiRect, ARC_START, (REAL)sweep);
+        }
+    }
+
+    // 内圈点阵：已过进度区间圆点略微放大 + 加深（浅 0xFF6B85A6 / 深 0xFFF2BE63）
+    {
+        // 旧版 300° 渐进发光刻度点环：起点→当前点半径 0.75x→1.15x、强度 65%→100%，当前点 1.35x 作焦点
         EnsureGlowSprite();
         const int N = DIAL_N;
         int cur = (int)lround(g_val / 100.0 * (N - 1));
         if (cur < 0) cur = 0;
         for (int i = 0; i <= cur; ++i) {
-            double t = 210.0 + 300.0 * i / (N - 1);
-            double a = (t - 90.0) * PI / 180.0;
+            double a = (ARC_START + ARC_SPAN * i / (N - 1)) * PI / 180.0;
             float x = KNOB_CX + DIAL_DOT_R * (float)cos(a);
             float y = KNOB_CY + DIAL_DOT_R * (float)sin(a);
             float tt = (cur > 0) ? (float)i / (float)cur : 1.0f;
@@ -626,21 +840,21 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
         }
     }
 
-    // 旋钮缺口指针：随亮度旋转的物理凹窝（替代原滑动圆球，拖拽映射不变）
+    // 中心缺口：凹进去的小圆窝（随角度旋转），深色凹陷 + 左上内阴影 + 右下反光
     {
-        double ang = 210.0 + g_val / 100.0 * 300.0;
-        double ra = (ang - 90.0) * PI / 180.0;
+        double ang = ARC_START + ARC_SPAN * g_val / 100.0;
+        double ra = ang * PI / 180.0;
         float nx = KNOB_CX + NOTCH_R * (float)cos(ra);
         float ny = KNOB_CY + NOTCH_R * (float)sin(ra);
-        const float NR = 7.f;
-        SolidBrush nb(MixC(g_neu.bgBase, g_neu.shadow, 0.55f));
+        const float NR = 6.f;
+        SolidBrush nb(MixC(g_neu.bgBase, g_neu.shadow, 0.40f));
         g.FillEllipse(&nb, nx - NR, ny - NR, NR * 2, NR * 2);
-        Pen nr(g_neu.shadow, 1.4f);
-        g.DrawArc(&nr, nx - NR, ny - NR, NR * 2, NR * 2, 145, 125);
-        Pen nh(MixC(g_neu.highlight, g_neu.bgBase, 0.15f), 1.1f);
-        g.DrawArc(&nh, nx - NR + 1.f, ny - NR + 1.f, (NR - 1.f) * 2, (NR - 1.f) * 2, -35, 120);
-        SolidBrush nc(g_neu.dotOn);
-        g.FillEllipse(&nc, nx - 2.6f, ny - 2.6f, 5.2f, 5.2f);
+        // 左上内阴影：凹窝上缘暗
+        Pen ns(g_neu.shadow, 1.1f);
+        g.DrawArc(&ns, nx - NR + 0.5f, ny - NR + 0.5f, (NR - 0.5f) * 2, (NR - 0.5f) * 2, 150.f, 160.f);
+        // 右下反光：凹窝下缘亮
+        Pen nh(MixC(g_neu.highlight, g_neu.bgBase, 0.35f), 1.0f);
+        g.DrawArc(&nh, nx - NR + 0.8f, ny - NR + 0.8f, (NR - 0.8f) * 2, (NR - 0.8f) * 2, -25.f, 120.f);
     }
 
     // 百分比：浅色深蓝 / 深色琥珀（与进度弧同源）
@@ -650,13 +864,25 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
     SolidBrush pb3(g_neu.textPrimary);   // 规范 4.5：浅 #2E435C / 深 #F2BE63
     g.DrawString(buf, -1, &fv, RectF(0, PCT_Y, (float)W, 52), &sf, &pb3);
 
-    // 显示器下拉胶囊：微凸新拟物（hover 提亮、展开/按下转内凹）
-    RectF pill(W / 2.f - PILL_W / 2, PILL_Y, PILL_W, PILL_H);
+    // 遮罩补暗：百分比右侧画小月亮微标（SDR 白电平触底后由遮罩继续压暗）
+    if (g_sdrOverlay.load()) {
+        RectF pm;
+        g.MeasureString(buf, -1, &fv, PointF(0, 0), &pm);
+        DrawMoon(g, W / 2.f + pm.Width / 2.f + 17.f, PCT_Y + 26.f, 7.f, g_neu.dotOn);
+    }
+
+    // 显示器下拉胶囊：独立水平居中（中心 = 0.50W，与字标/旋钮/百分比同轴），HDR 按钮另置右侧
+    float pillX = ((float)W - PILL_W) / 2.f;
+    RectF pill(pillX, PILL_Y, PILL_W, PILL_H);
     {
-        bool pp = (g_menuOpen || g_pressIdx == 0);
-        Color pA = MixC(g_neu.bgBase, g_neu.highlight, pp ? 0.30f : (g_hover == 0 ? 0.85f : 0.70f));
-        Color pB = MixC(g_neu.bgBase, g_neu.shadow, pp ? 0.28f : 0.14f);
-        DrawNeuConvex(g, pill, PILL_H / 2.f, pA, pB, 2.f, 3.f, 8.f, pp);
+        DrawNeuPillBody(g, pill, g_menuOpen || g_pressIdx == 0, g_hover == 0);
+        GraphicsPath pp2;
+        // 内凹文字槽：内缩 3px，左上内阴影 + 右下反光
+        RectF inner(pill.X + 3.f, pill.Y + 3.f, pill.Width - 6.f, pill.Height - 6.f);
+        GraphicsPath ip;
+        AddSquirclePath(ip, inner, inner.Height / 2.f);
+        DrawInnerShadowClip(g, ip, 1.0f, 1.4f, 4.f, g_neu.shadow, 4);
+        DrawInnerShadowClip(g, ip, -0.8f, -1.0f, 3.f, g_neu.highlight, 3);
     }
 
     std::wstring full = tr(S_ALLMON);
@@ -702,41 +928,109 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
     g.DrawLine(&ap, ax - 4, ay - 2, ax, ay + 2.5f);
     g.DrawLine(&ap, ax, ay + 2.5f, ax + 4, ay - 2);
 
-    // HDR 徽章：胶囊右侧椭圆小牌，当前选中屏处于 Windows HDR 时出现（钛银蓝 / 琥珀辉光）
-    if (hdrNow) {
-        // HDR 激活 = 微凹按下态（内阴影反转），文字/细边用主题强调色
-        RectF chip(pill.GetRight() + 12, PILL_Y + (PILL_H - 26) / 2, 52, 26);
-        Color cA = MixC(g_neu.bgBase, g_neu.shadow, 0.26f);
-        Color cB = MixC(g_neu.bgBase, g_neu.highlight, 0.22f);
-        DrawNeuConvex(g, chip, 13.f, cA, cB, 1.2f, 1.6f, 5.f, true);
-        GraphicsPath cp;
-        AddSquirclePath(cp, chip, 13.f);
-        Pen glow(Color((BYTE)(g_dark ? 125 : 48), g_neu.dotOn.GetR(),
-                        g_neu.dotOn.GetG(), g_neu.dotOn.GetB()), g_dark ? 1.6f : 1.2f);
-        g.DrawPath(&glow, &cp);
-        Font fh2(L"Consolas", FS(12.f), FontStyleBold, UnitPixel);
-        SolidBrush ctb(g_neu.dotOn);
-        g.DrawString(L"HDR", -1, &fh2, chip, &sf, &ctb);
+    // —— HDR 系统开关按钮：持久胶囊（替换原来的条件徽章）——
+    {
+        RectF chip = HdrBtnRect();
+        bool selSingle = (g_sel >= 0 && g_sel < (int)g_mons.size());
+        bool disabled  = selSingle && (g_mons[g_sel].wmi || !g_mons[g_sel].hdrCapable);
+        bool hot = (g_hover == 5);
+        bool pressed = (g_pressIdx == 5);
+
+        // 胶囊本体：与下拉框同色系新拟物（不做彩色填充），仅用字形颜色表达开关态
+        //   开启 = 微凸 + 强调色粗体（浅色海蓝 / 深色暖金）+ 1px 微边；关闭 = 微凹 + 灰蓝
+        //   浅色 0xFF3A82CF / 微边 0x385BA0E8；深色 0xFFF2BE63 / 微边 0x44E8B45A；
+        //   关闭字色 浅 0xFF8C9BB0 / 深 0xFF6B7B8E
+        Color onFill = g_dark ? Color(0xFF, 0xF2, 0xBE, 0x63) : Color(0xFF, 0x3A, 0x82, 0xCF);
+        Color onEdge = g_dark ? Color(0x44, 0xE8, 0xB4, 0x5A) : Color(0x38, 0x5B, 0xA0, 0xE8);
+        Color offFill = g_dark ? Color(0xFF, 0x6B, 0x7B, 0x8E) : Color(0xFF, 0x8C, 0x9B, 0xB0);
+
+        if (g_hdrSwitching) {
+            // 切换中：内凹锁定 + 状态文案
+            DrawNeuPillBody(g, chip, true, false);
+            Font fs2(L"Microsoft YaHei UI", FS(11.f), FontStyleRegular, UnitPixel);
+            SolidBrush stb(g_neu.textMuted);
+            g.DrawString(tr(S_HDR_SWITCHING), -1, &fs2, chip, &sf, &stb);
+        } else {
+            bool inset = disabled || !hdrNow || pressed;   // 开启微凸（按下转凹）；关闭/禁用微凹
+            DrawNeuPillBody(g, chip, inset, hot && !disabled);
+            Color  fill = hdrNow ? onFill : offFill;
+            Color* edge = nullptr;
+            if (hdrNow && !disabled) edge = &onEdge;
+            if (disabled) fill = MixC(offFill, g_neu.bgBase, 0.45f);   // 不支持 HDR：进一步置灰
+            DrawHdrGlyphs(g, chip, fill, edge);
+        }
+
+        // 悬停提示：仅在「需要解释为什么点不动」时出现（不可用 / 需先选单屏）。
+        // 可用态的「点击开启/关闭 HDR」属重复信息，点击即可，不再弹气泡。
+        const wchar_t* tip = nullptr;
+        if (hot) {
+            if (!selSingle) tip = tr(S_HDR_MULTI);
+            else if (disabled) tip = tr(S_HDR_DISABLED);
+        }
+        if (tip) {
+            Font ft(L"Microsoft YaHei UI", FS(11.f), FontStyleRegular, UnitPixel);
+            RectF box;
+            g.MeasureString(tip, -1, &ft, PointF(0, 0), &box);
+            float tw2 = box.Width + 24, th = 28;
+            float tx = chip.X + chip.Width / 2 - tw2 / 2;
+            if (tx + tw2 > (float)W - 8.f) tx = (float)W - 8.f - tw2;
+            if (tx < 8.f) tx = 8.f;
+            float ty = chip.Y - th - 8;
+            GraphicsPath tp;
+            RoundRect(tp, RectF(tx, ty, tw2, th), 10.f);
+            SolidBrush tbg(g_pal.menuBg);
+            g.FillPath(&tbg, &tp);
+            Pen te(g_pal.pillEdge, 1.f);
+            g.DrawPath(&te, &tp);
+            g.DrawString(tip, -1, &ft, RectF(tx, ty, tw2, th), &sf, &tb);
+        }
     }
 
-    // 提示：HDR 激活时显示 Windows 白电平（滑条镜像）与 lumen 调光比例，两数语义分明
-    SolidBrush hb(g_dark ? Color(255, 0x8A, 0x9B, 0xB0) : g_neu.textMuted);   // 深色下进一步提亮
-    Font fh(L"Microsoft YaHei UI", FS(10.f), FontStyleRegular, UnitPixel);
-    if (hdrNow) {
+    // —— 状态栏（固定单行，直观尼特型）——
+    {
+        SolidBrush hb(g_dark ? Color(255, 0x8A, 0x9B, 0xB0) : g_neu.textMuted);
+        Font fh(L"Microsoft YaHei UI", FS(10.f), FontStyleRegular, UnitPixel);
         wchar_t hb2[96];
+        const wchar_t* statText = nullptr;
+        bool selSingle = (g_sel >= 0 && g_sel < (int)g_mons.size());
+
         ULONG wl = 0;
-        if (g_sel >= 0 && g_sel < (int)g_mons.size()) wl = g_mons[g_sel].sdrwl;
+        if (selSingle) wl = g_mons[g_sel].sdrwl;
         else {
             for (auto& mm : g_mons) if (mm.hdr && mm.sdrwl) { wl = mm.sdrwl; break; }
-            if (!wl) wl = g_hdrAnyWl.load();   // 屏被丢弃时仍显示真实白电平，不再显示 0
+            if (!wl) wl = g_hdrAnyWl.load();   // 屏被丢弃时仍显示真实白电平
         }
-        if (g_gammaEngaged && g_sdrOverlay.load())
-            swprintf(hb2, 96, L"Windows 白电平 %lu · lumen 调光 %d%% · 遮罩补暗", wl, g_val);
-        else
-            swprintf(hb2, 96, L"Windows 白电平 %lu · lumen 调光 %d%%", wl, g_val);
-        g.DrawString(hb2, -1, &fh, RectF(0, HINT_Y, (float)W, 16), &sf, &hb);
-    } else {
-        g.DrawString(tr(S_HINT), -1, &fh, RectF(0, HINT_Y, (float)W, 16), &sf, &hb);
+        int curNits = (int)(wl * 80 / 1000);
+        int anchorNits = 0;
+        if (selSingle) {
+            std::wstring dev = g_mons[g_sel].gdiDev.empty() ? g_mons[g_sel].dev : g_mons[g_sel].gdiDev;
+            auto it = g_sdrTargets.find(dev);
+            if (it != g_sdrTargets.end()) anchorNits = it->second.anchorNits;
+        }
+        if (anchorNits <= 0) anchorNits = curNits;   // 尚未捕获锚点时退回当前值
+        // lumen 主动接管时「当前 nit」跟随拨盘实时计算，避免读回 3s 轮询滞后
+        if (selSingle && GammaActive() && !g_sdrOverlay.load()) {
+            int live = anchorNits * g_val / 100;
+            if (live >= 80) curNits = live;
+        }
+
+        if (g_hdrSwitching) {
+            statText = tr(S_STAT_CALIB);
+        } else if (selSingle && hdrNow) {
+            if (g_gammaEngaged && g_sdrOverlay.load()) {
+                swprintf(hb2, 96, tr(S_STAT_OVERLAY), anchorNits);
+                statText = hb2;
+                hb.SetColor(MixC(g_neu.textMuted, g_neu.dotOn, 0.65f));   // 「遮罩补暗中」微高亮
+            } else {
+                swprintf(hb2, 96, tr(S_STAT_HDR), anchorNits, curNits);
+                statText = hb2;
+            }
+        } else if (selSingle && !hdrNow) {
+            statText = tr(S_STAT_SDR);
+        } else {
+            statText = g_hdrAny.load() ? tr(S_STAT_MIXED) : tr(S_STAT_MIXED_NO);
+        }
+        g.DrawString(statText, -1, &fh, RectF(0, HINT_Y, (float)W, 16), &sf, &hb);
     }
 
     // 四个圆形快捷按钮：凸起拟物（落影 + 双向倒角），激活项图标琥珀/深蓝

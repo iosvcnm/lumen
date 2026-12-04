@@ -1,25 +1,6 @@
 // lumen panel — 主面板：窗口基础/命中/呈现/消息处理
 #include "lumen.h"
 
-void CardInsetShadow(Graphics& g, int W, int H){
-    // 裁剪区内缩 1.2px：Region 是像素级（无抗锯齿），贴边裁会把阴影压到卡片 AA 边缘上，
-    // 在圆角处形成阶梯脏边。内缩后阴影止于边缘内侧，最外圈交给描边与 alpha 渐变。
-    GraphicsPath edge;
-    RoundRect(edge, RectF(1.2f, 1.2f, (float)W - 2.4f, (float)H - 2.4f), 39.f);
-    Region rgn(&edge);
-    g.SetClip(&rgn);
-    BYTE a = g_dark ? 55 : 40;
-    LinearGradientBrush t(PointF(0, 0), PointF(0, 14.f), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&t, 0.f, 0.f, (float)W, 14.f);
-    LinearGradientBrush b(PointF(0, (float)H), PointF(0, (float)H - 14), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&b, 0.f, (float)H - 14.f, (float)W, 14.f);
-    LinearGradientBrush l(PointF(0, 0), PointF(14, 0), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&l, 0.f, 0.f, 14.f, (float)H);
-    LinearGradientBrush r(PointF((float)W, 0), PointF((float)W - 14, 0), Color(a, 10, 14, 24), Color(0, 10, 14, 24));
-    g.FillRectangle(&r, (float)W - 14.f, 0.f, 14.f, (float)H);
-    g.ResetClip();
-}
-
 void BindRound(HWND h, int w, int hgt, int rad, float k ){
     int r = (int)(Scale(rad) * k);
     HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, hgt + 1, r, r);
@@ -180,7 +161,7 @@ void PresentPanel(HWND hwnd){
         g.Restore(bs);
         DrawPanelDynamic(g, Wl, Hl);             // 动态层：刻度/进度/数值/胶囊/按钮
     } else {
-        int cntHl = (g_page == 1) ? SettingsPageH() : 160 + (int)g_mons.size() * 52;
+        int cntHl = SubContentEnd();
         int cntH = (int)(cntHl * k);
 
         // 滚动收敛：内容变化（折叠/显示器增减）后越界部分回到可视范围
@@ -217,17 +198,16 @@ void PresentPanel(HWND hwnd){
         // DrawImage 的目标矩形在缩放后的逻辑坐标系里（合成目标已 ScaleTransform(k)），
         // 用物理像素尺寸会缩小成 k 倍 → 露出下层残留帧。源矩形保持位图像素（UnitPixel）。
         g.DrawImage(g_chromeBmp, RectF(0.f, 0.f, (float)Wl, (float)Hl));
-        // content 位图内坐标 = (逻辑Y − sepL) × k；屏幕可见区从逻辑 98 起、状态行上方 44px 止
-        float clipTopL = 98.f;
-        float clipHl = (float)Hl - clipTopL - 44.f;
+        // content 位图内坐标 = (逻辑Y − clipTop) × k；可视区从标题栏之下（PageClipTop）起、状态行之上止
+        float clipTopL = PageClipTop();
+        float clipHl = (float)Hl - SET_FOOT_H - clipTopL;
         g.SetInterpolationMode(InterpolationModeNearestNeighbor);
         // 源宽度必须是位图物理宽 w：此前误用 Wl（400 逻辑）→ 源 400px 映到目标 344px，
         // 内容层整体多压一次 k（k²），绘制位置比命中区左偏 1/k，控件看着偏左、点击没反应
         g.DrawImage(g_cntBmp, RectF(0.f, clipTopL, (float)Wl, clipHl),
                     RectF(0.f, (clipTopL + g_subScroll) * k, (float)w, clipHl * k), UnitPixel);
         if (g_page == 1) DrawSettingsStatus(g, Wl, Hl);
-        DrawScrollbar(g, Wl, Hl, (g_page == 1) ? SettingsPageH() - 56
-                                               : 160 + (int)g_mons.size() * 52);
+        DrawScrollbar(g, Wl, Hl, SubContentEnd());
     }
 
     BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
@@ -257,7 +237,8 @@ void HidePanel(){
 int TrackHit(int x, int y){
     double dx = x - KNOB_CX, dy = y - KNOB_CY;
     double d = sqrt(dx * dx + dy * dy);
-    if (fabs(d - TRACK_R) > 20.0) return -1;
+    // 命中带：刻度点环内外各 20 → 延伸到凹陷弧槽外缘，整圈轨道均可起拖
+    if (d < TRACK_R - 20.0 || d > ARC_R + W_GROOVE * 0.5) return -1;
     double deg = atan2(dy, dx) * 180.0 / PI;
     double t = deg + 90.0;
     if (t < 0) t += 360.0;
@@ -282,13 +263,20 @@ void DragTo(int x, int y){
     if (delta) Post(g_val + delta);
 }
 
+bool MenuHdrVisible(){
+    return g_sel >= 0 && g_sel < (int)g_mons.size() && g_mons[g_sel].hdr && !g_mons[g_sel].wmi;
+}
+
 int MenuCount(){ return 1 + (int)g_mons.size(); }
 
+// 菜单结构（自上而下）：显示器列表 → 分隔线 →（选中屏已开 HDR 时）HDR 基准行 → 分隔线 → 单屏偏移
 RectF MenuBox(int H){
-    float h = MENU_PAD * 2 + (MenuCount() + 1) * MENU_ITEM_H;   // 末行：单屏偏移入口
+    float h = MENU_PAD * 2 + MenuCount() * MENU_ITEM_H
+            + (MenuHdrVisible() ? MENU_ITEM_H + MENU_SEP_H : 0.f)
+            + MENU_SEP_H + MENU_ITEM_H;
     float bottom = H - 16.f;
     float top = bottom - h;
-    if (top < 250.f) top = 250.f;          // 显示器很多时不再往上顶
+    if (top < 200.f) top = 200.f;          // 显示器很多时不再往上顶
     return RectF((PANEL_W - MENU_W) / 2.f, top, MENU_W, bottom - top);
 }
 
@@ -298,6 +286,39 @@ RectF MenuItemRect(int i, int H){
                  box.Width - 16.f, MENU_ITEM_H);
 }
 
+RectF MenuHdrRowRect(int H){
+    RectF box = MenuBox(H);
+    return RectF(box.X + 8.f,
+                 box.Y + MENU_PAD + MenuCount() * MENU_ITEM_H + MENU_SEP_H,
+                 box.Width - 16.f, MENU_ITEM_H);
+}
+
+RectF MenuHdrPlusRect(int H){
+    RectF r = MenuHdrRowRect(H);
+    const float d = 22.f;
+    return RectF(r.GetRight() - 18.f - d * 0.5f, r.Y + (r.Height - d) * 0.5f, d, d);
+}
+
+RectF MenuHdrValueRect(int H){
+    RectF r = MenuHdrRowRect(H), p = MenuHdrPlusRect(H);
+    const float w = 82.f, h = 26.f;
+    return RectF(p.X - 10.f - w, r.Y + (r.Height - h) * 0.5f, w, h);
+}
+
+RectF MenuHdrMinusRect(int H){
+    RectF r = MenuHdrRowRect(H), v = MenuHdrValueRect(H);
+    const float d = 22.f;
+    return RectF(v.X - 10.f - d, r.Y + (r.Height - d) * 0.5f, d, d);
+}
+
+// 页脚「单屏偏移…」行（HDR 行存在时下移）
+static RectF MenuFooterRect(int H){
+    RectF box = MenuBox(H);
+    float y = box.Y + MENU_PAD + MenuCount() * MENU_ITEM_H
+            + MENU_SEP_H + (MenuHdrVisible() ? MENU_ITEM_H + MENU_SEP_H : 0.f);
+    return RectF(box.X + 8.f, y, box.Width - 16.f, MENU_ITEM_H);
+}
+
 int MenuHit(int x, int y, int H){
     if (!g_menuOpen) return -1;
     if (!InRect(MenuBox(H), x, y)) return -1;
@@ -305,9 +326,35 @@ int MenuHit(int x, int y, int H){
         RectF r = MenuItemRect(i, H);
         if (x >= r.X && x <= r.X + r.Width && y >= r.Y && y <= r.Y + r.Height) return i;
     }
-    RectF f = MenuItemRect(MenuCount(), H);
+    if (MenuHdrVisible()) {
+        RectF row = MenuHdrRowRect(H);
+        if (InRect(row, x, y)) {      // ± 给各自命中码，其余（标签/空白）吞掉，均不关菜单
+            if (InRect(MenuHdrMinusRect(H), x, y)) return MENU_HIT_HDR_MINUS;
+            if (InRect(MenuHdrPlusRect(H), x, y)) return MENU_HIT_HDR_PLUS;
+            return MENU_HIT_HDR_BODY;
+        }
+    }
+    RectF f = MenuFooterRect(H);
     if (x >= f.X && x <= f.X + f.Width && y >= f.Y && y <= f.Y + f.Height) return MENU_HIT_CALIB;
     return -1;
+}
+
+// 菜单里的「HDR 基准」± 与滚轮共用同一步长（跟随设置页「调节步进」，见 MenuHdrStepNits）
+void MenuHdrStep(int delta){
+    if (!MenuHdrVisible()) return;
+    int cur = HdrWlValue();
+    if (cur <= 0) cur = 200;
+    int nv = std::max((int)HDR_WL_MIN, std::min((int)HDR_WL_MAX, cur + delta));
+    if (nv == cur) return;
+    ApplyHdrWl(nv, true);
+}
+
+// 「HDR 基准」± 与滚轮的步长：跟随设置页「调节步进」（1/2/5/10）。
+// 系统白电平按 4 尼特取整，步长取 4 的倍数才稳定（1/2/5 → 4，10 → 8），否则会被二次取整成跳变。
+static int MenuHdrStepNits(){
+    int s = std::max(1, g_step);
+    s = (s / HDR_WL_GRID) * HDR_WL_GRID;
+    return s >= HDR_WL_GRID ? s : HDR_WL_GRID;
 }
 
 void ApplyMonitorSel(int idx){
@@ -402,16 +449,61 @@ void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
                      RectF(r.X + 32, r.Y, r.Width - 40, r.Height), &lf, sel ? &tb : &sb);
     }
 
+    // 列表下方淡分隔线（HDR 行存在时，这条线把列表与 HDR 基准行分开）
+    auto sepLine = [&](float y) {
+        Pen sp(g_pal.pillEdge, 1.f);
+        g.DrawLine(&sp, box.X + 18.f, y, box.GetRight() - 18.f, y);
+    };
+    float listBottom = box.Y + MENU_PAD + MenuCount() * MENU_ITEM_H;
+    sepLine(listBottom + MENU_SEP_H * 0.5f);
+
+    // —— HDR 基准行：仅当前选中屏已开启 HDR 时出现；「− [228 nit] +」步进微调 ——
+    if (MenuHdrVisible()) {
+        RectF hr = MenuHdrRowRect(H);
+        Font fh(L"Microsoft YaHei UI", FS(13.f), FontStyleRegular, UnitPixel);
+        Font fv(L"Microsoft YaHei UI", FS(12.f), FontStyleBold, UnitPixel);
+        g.DrawString(tr(S_HDRBASE), -1, &fh, RectF(hr.X + 18.f, hr.Y, hr.Width - 150.f, hr.Height), &lf, &sb);
+
+        RectF mr = MenuHdrMinusRect(H), vr = MenuHdrValueRect(H), pr = MenuHdrPlusRect(H);
+        for (int k = 0; k < 2; ++k) {          // − / + 圆钮（k=0 减，k=1 加）
+            RectF br = k ? pr : mr;
+            SolidBrush bb(g_pal.pill);
+            g.FillEllipse(&bb, br);
+            Pen be(g_pal.pillEdge, 1.f);
+            g.DrawEllipse(&be, br.X + 0.5f, br.Y + 0.5f, br.Width - 1.f, br.Height - 1.f);
+            Pen gp(g_pal.sub, 1.7f);
+            gp.SetStartCap(LineCapRound);
+            float cx = br.X + br.Width / 2, cy = br.Y + br.Height / 2;
+            g.DrawLine(&gp, cx - 4.5f, cy, cx + 4.5f, cy);
+            if (k) g.DrawLine(&gp, cx, cy - 4.5f, cx, cy + 4.5f);
+        }
+
+        GraphicsPath vp;
+        RoundRect(vp, vr, 13.f);
+        SolidBrush vb(g_pal.pill);
+        g.FillPath(&vb, &vp);
+        Pen ve(g_pal.pillEdge, 1.f);
+        g.DrawPath(&ve, &vp);
+        wchar_t vb2[24];
+        swprintf(vb2, 24, L"%d nit", HdrWlValue());
+        StringFormat cenM;
+        cenM.SetAlignment(StringAlignmentCenter);
+        cenM.SetLineAlignment(StringAlignmentCenter);
+        cenM.SetFormatFlags(StringFormatFlagsNoWrap);
+        g.DrawString(vb2, -1, &fv, vr, &cenM, &tb);
+
+        // HDR 行与页脚之间的分隔线
+        sepLine(MenuFooterRect(H).Y - MENU_SEP_H * 0.5f);
+    }
+
     // 页脚：单屏偏移校准入口（多屏观感不一致时逐屏补偿）
-    RectF fr = MenuItemRect(MenuCount(), H);
+    RectF fr = MenuFooterRect(H);
     if (g_menuHover == MENU_HIT_CALIB) {
         GraphicsPath hp;
         RoundRect(hp, fr, 11.f);
         SolidBrush hb(g_pal.menuHover);
         g.FillPath(&hb, &hp);
     }
-    Pen sepf(g_pal.pillEdge, 1.f);
-    g.DrawLine(&sepf, fr.X + 14, fr.Y + 1, fr.X + fr.Width - 14, fr.Y + 1);
     g.DrawString(tr(S_OFFPG), -1, &fi,
                  RectF(fr.X + 32, fr.Y, fr.Width - 44, fr.Height), &lf, &sb);
     // 右侧箭头
@@ -431,7 +523,14 @@ int HitButton(int x, int y){
     }
     if (x >= PANEL_W / 2 - PILL_W / 2 && x <= PANEL_W / 2 + PILL_W / 2 &&
         y >= PILL_Y && y <= PILL_Y + PILL_H) return 0;
+    if (InRect(HdrBtnRect(), x, y)) return 5;   // HDR 开关按钮
     return -1;
+}
+
+RectF HdrBtnRect(){
+    // 下拉框独立居中（中心 = 0.50W），HDR 按钮放在其右侧空白区，与下拉框等高
+    float pillX = (PANEL_W - PILL_W) / 2.f;
+    return RectF(pillX + PILL_W + HDR_GAP, PILL_Y, HDR_W, PILL_H);
 }
 
 void OnQuickAction(int idx){
@@ -468,9 +567,14 @@ LRESULT OnPanelMouseMove(HWND hwnd, LPARAM lp){
     TrackMouseEvent(&tme);
     float s = g_dpi / 96.0f * UI_SCALE;
     int x = (int)(GET_X_LPARAM(lp) / s), y = (int)(GET_Y_LPARAM(lp) / s);
+    if (g_hdrWlDrag && g_page == 1) {    // HDR 内容亮度拖动：跟随光标（finalValue 保持 FALSE）
+        g_hdrWlDragNits = HdrWlNitsFromX(x);
+        ApplyHdrWl(g_hdrWlDragNits, false);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
     if (g_scrollDrag && g_page >= 1) {   // 滚动条拖动：thumb 跟随（capture 期间移出窗口也更新）
-        int contentEnd = (g_page == 1) ? SettingsPageH() - 56
-                                       : 160 + (int)g_mons.size() * 52;
+        int contentEnd = SubContentEnd();
         g_subScroll = g_scrollTo = ScrollFromDragY(y, contentEnd);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -568,6 +672,13 @@ bool SetMouseClick(HWND hwnd, int x, int sy){
 }
 
 bool SetAdvClick(HWND hwnd, int x, int sy){
+    if (HdrWlEnabled() && InRect(SetHdrWlTrackRect(), x, sy)) {   // 「系统 HDR 内容亮度」滑轨：起拖
+        SetCapture(hwnd);
+        g_hdrWlDrag = true;
+        g_hdrWlDragNits = HdrWlNitsFromX(x);
+        ApplyHdrWl(g_hdrWlDragNits, false);                       // 拖动中 finalValue=FALSE
+        return true;
+    }
     if (InRect(SetAdvToggleRect(0), x, sy)) {
         g_cfgAuto = g_cfgAuto ? 0 : 1;
         RegPut(L"AutoBrightness", g_cfgAuto);
@@ -675,6 +786,10 @@ bool SetHotkeyClick(HWND /*hwnd*/, int x, int sy){
 void OnSettingsPageClick(HWND hwnd, int x, int y){
     SetFocus(hwnd);
     TouchPageCache();                    // 任何设置点击都可能改内容（开关/数值/录制态）
+    if (InRect(VersionHitRect(PANEL_H), x, y)) {   // 右下角版本号：手动触发一次检测（无更新零反馈）
+        TriggerUpdateCheck(true);
+        return;
+    }
     if (InRect(SetBackRect(), x, y)) {
         StopCapture();
         g_menuOpen = false;
@@ -702,9 +817,10 @@ void OnSettingsPageClick(HWND hwnd, int x, int y){
     if ((g_setFold & 4) && SetMouseClick(hwnd, x, sy)) return;
     if ((g_setFold & 16) && SetAdvClick(hwnd, x, sy)) return;
     if ((g_setFold & 2) && SetHotkeyClick(hwnd, x, sy)) return;
-    // 关于组的 GitHub 卡片按钮：展开时点击打开项目主页
+    // 关于组的 GitHub 卡片按钮：有更新时打开对应 Release，否则保持原样打开项目主页
     if ((g_setFold & 8) && InRect(GithubBtnRect(), x, sy)) {
-        ShellExecuteW(nullptr, L"open", L"https://github.com/iosvcnm/lumen", nullptr, nullptr, SW_SHOWNOACTIVATE);
+        if (!g_remoteVer.empty()) OpenUpdatePage();
+        else ShellExecuteW(nullptr, L"open", L"https://github.com/iosvcnm/lumen", nullptr, nullptr, SW_SHOWNOACTIVATE);
         g_ghHover = false;
     }
 }
@@ -715,6 +831,13 @@ LRESULT OnPanelLButtonDown(HWND hwnd, LPARAM lp){
 
     if (g_menuOpen) {
         int hit = MenuHit(x, y, PANEL_H);
+        if (hit == MENU_HIT_HDR_MINUS || hit == MENU_HIT_HDR_PLUS) {
+            int st = MenuHdrStepNits();
+            MenuHdrStep(hit == MENU_HIT_HDR_PLUS ? st : -st);
+            if (g_hwnd) InvalidateRect(hwnd, nullptr, FALSE);   // 菜单保持展开，便于连续点按
+            return 0;
+        }
+        if (hit == MENU_HIT_HDR_BODY) return 0;   // 点标签/数值区：不关菜单
         g_menuOpen = false;
         g_menuHover = -1;
         if (hit == MENU_HIT_CALIB) {
@@ -730,8 +853,7 @@ LRESULT OnPanelLButtonDown(HWND hwnd, LPARAM lp){
     }
 
     if (g_page >= 1 && x >= PANEL_W - 14 && SubScrollMax() > 0) {   // 滚动条：点按/拖动 thumb 直接跳转（与控件区不重叠）
-        int contentEnd = (g_page == 1) ? SettingsPageH() - 56
-                                       : 160 + (int)g_mons.size() * 52;
+        int contentEnd = SubContentEnd();
         int ny = ScrollFromDragY(y, contentEnd);
         SetCapture(hwnd);
         g_scrollDrag = true;
@@ -778,10 +900,20 @@ LRESULT OnPanelLButtonDown(HWND hwnd, LPARAM lp){
     }
 
     int hv = HitButton(x, y);
-    g_pressIdx = (hv >= 0) ? hv : -1;   // HitButton: 0=胶囊，1..4=第 i 个按钮
+    g_pressIdx = (hv >= 0) ? hv : -1;   // HitButton: 0=胶囊，1..4=第 i 个按钮，5=HDR 开关
     if (hv == 0) {
         g_menuOpen = true;
         g_menuHover = -1;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    if (hv == 5) {
+        if (g_sel < 0) {                 // 「全部显示器」：打开下拉菜单引导选择单屏
+            g_menuOpen = true;
+            g_menuHover = -1;
+        } else {
+            ToggleHdr();                 // 单屏：切换系统 HDR
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
@@ -796,7 +928,7 @@ LRESULT OnPanelLButtonDown(HWND hwnd, LPARAM lp){
     return 0;
 }
 
-LRESULT OnPanelWheel(HWND /*hwnd*/, WPARAM wp){
+LRESULT OnPanelWheel(HWND hwnd, WPARAM wp, LPARAM lp){
     if (g_page >= 1) {                   // 子页：滚轮滚动页内内容，每档 ±104 逻辑 px（缓动到位）
         if (!g_scrollDrag) {
             int d = GET_WHEEL_DELTA_WPARAM(wp);
@@ -808,8 +940,32 @@ LRESULT OnPanelWheel(HWND /*hwnd*/, WPARAM wp){
         }
         return 0;
     }
-    if (g_capSlot || g_menuOpen || !g_wheelPanel) return 0;
+
     int d = GET_WHEEL_DELTA_WPARAM(wp);
+    if (!d) return 0;
+
+    // 光标位置：WM_MOUSEWHEEL 的 lParam 是屏幕坐标；PostMessage 模拟（lParam=0）时退回真实光标
+    POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+    if (!lp) GetCursorPos(&pt);
+    ScreenToClient(hwnd, &pt);
+    const float s = g_dpi / 96.0f * UI_SCALE;
+    const float lx = (float)pt.x / s, ly = (float)pt.y / s;
+
+    // 菜单展开时：滚轮只在「HDR 基准」数值区微调（步长跟随设置页「调节步进」），不关菜单
+    if (g_menuOpen) {
+        if (MenuHdrVisible() && InRect(MenuHdrValueRect(PANEL_H), (int)lx, (int)ly)) {
+            int st = MenuHdrStepNits();
+            MenuHdrStep(d > 0 ? st : -st);
+        }
+        return 0;
+    }
+
+    if (g_capSlot || !g_wheelPanel) return 0;
+
+    // 软件调光滚轮只作用于圆形凹槽之内（凹槽外缘圆以内）：面板空白处滚动不再误调亮度
+    float dx = lx - KNOB_CX, dy = ly - KNOB_CY;
+    if (sqrt(dx * dx + dy * dy) > ARC_R + W_GROOVE * 0.5f) return 0;
+
     int steps = (d / WHEEL_DELTA) * g_step;
     if (!steps) steps = d > 0 ? 1 : -1;   // 高精度滚轮（delta < 120）
     Post(g_val + steps);
@@ -911,13 +1067,13 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
 
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE && !g_dragging && !g_menuOpen && !g_capSlot)
+        if (LOWORD(wp) == WA_INACTIVE && !g_dragging && !g_menuOpen && !g_capSlot && !g_hdrSwitching)
             PostMessage(hwnd, WM_AUTOHIDE, 0, 0);
         return 0;
 
     case WM_AUTOHIDE:
         if (GetTickCount() - g_panelBorn < 600) return 0;
-        if (!g_dragging && !g_menuOpen && !g_capSlot && GetForegroundWindow() != hwnd)
+        if (!g_dragging && !g_menuOpen && !g_capSlot && !g_hdrSwitching && GetForegroundWindow() != hwnd)
             HidePanel();
         return 0;
 
@@ -932,18 +1088,29 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return OnPanelLButtonDown(hwnd, lp);
 
     case WM_LBUTTONUP:
+        if (g_hdrWlDrag) {                   // HDR 内容亮度：松手提交（finalValue=TRUE）
+            g_hdrWlDrag = false;
+            ReleaseCapture();
+            ApplyHdrWl(g_hdrWlDragNits, true);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (g_pressIdx != -1) { g_pressIdx = -1; InvalidateRect(hwnd, nullptr, FALSE); }
         if (g_scrollDrag) { g_scrollDrag = false; ReleaseCapture(); return 0; }
         if (g_dragging) { g_dragging = false; ReleaseCapture(); }
         return 0;
 
     case WM_CAPTURECHANGED:
+        if (g_hdrWlDrag) {                   // capture 被收回：以最后一次值提交，避免停在未落盘状态
+            g_hdrWlDrag = false;
+            ApplyHdrWl(g_hdrWlDragNits, true);
+        }
         g_scrollDrag = false;                // capture 被系统收回（如切页/失焦）时结束拖动
         g_pressIdx = -1;
         return 0;
 
     case WM_MOUSEWHEEL:
-        return OnPanelWheel(hwnd, wp);
+        return OnPanelWheel(hwnd, wp, lp);
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:   // Alt 按住时字母键产生 SYSKEYDOWN：与 KEYDOWN 同路处理，否则 Alt 组合录不进

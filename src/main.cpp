@@ -123,6 +123,9 @@ void ShowPanel(){
         if (!g_hwnd) return;
         g_panelBorn = GetTickCount();
     }
+    // 打开面板即时校准：主动刷新 HDR 状态与 SDR 白电平锚点，消除后台轮询 3s 周期造成的瞬时跳变
+    RefreshHdrFlags(g_mons);
+    SyncSdrAnchors();
     PlacePanel();
     ShowWindow(g_hwnd, SW_SHOW);
     ForceForeground(g_hwnd);
@@ -170,6 +173,26 @@ void DoGammaToggle(){                        // 单键循环：关 → HDR 下�
     if (active || wasActive) Post(g_val);          // 通路切换后按当前亮度重放
 }
 
+void ToggleHdr(){
+    if (g_hdrSwitching) return;                       // 防连点：切换中锁定
+    if (g_sel < 0 || g_sel >= (int)g_mons.size()) return;   // 「全部显示器」：外层已引导选择单屏
+    const Mon& m = g_mons[g_sel];
+    if (m.wmi || !m.hdrCapable) return;               // 内置屏 / 不支持 HDR：按钮已禁用
+    std::wstring gdi = m.gdiDev.empty() ? m.dev : m.gdiDev;
+    bool target = !m.hdr;
+    g_hdrSwitching = true;
+    if (!SetAdvancedColorState(gdi, target)) {
+        g_hdrSwitching = false;                       // 切换失败立即解锁，避免卡死
+    }
+    // 切换会广播 WM_DISPLAYCHANGE → OnMsgDisplayChange 重扫 + AutoGammaSync + SetTimer(TMR_RESCAN)。
+    // 这里也兜底设一次：即使广播丢失，3.5s 后仍会重扫校准并解锁。
+    if (g_msg) {
+        KillTimer(g_msg, TMR_RESCAN);
+        SetTimer(g_msg, TMR_RESCAN, 3500, nullptr);
+    }
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
 void ShowMenu(){
     POINT pt;
     GetCursorPos(&pt);
@@ -195,11 +218,13 @@ void ShowMenu(){
 }
 
 bool HostIsPublic(const wchar_t* host){
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;   // GetAddrInfoW 需先初始化 Winsock
     ADDRINFOW* ai = nullptr;
     ADDRINFOW hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (GetAddrInfoW(host, L"443", &hints, &ai) != 0) return false;
+    if (GetAddrInfoW(host, L"443", &hints, &ai) != 0) { WSACleanup(); return false; }
     bool ok = ai != nullptr;
     for (ADDRINFOW* p = ai; p && ok; p = p->ai_next) {
         wchar_t ip[128] = L"";
@@ -220,6 +245,7 @@ bool HostIsPublic(const wchar_t* host){
         }
     }
     FreeAddrInfoW(ai);
+    WSACleanup();
     return ok;
 }
 
@@ -233,8 +259,13 @@ bool TagNewer(const wchar_t* tag){
     return b3 > a3;
 }
 
-DWORD WINAPI CheckUpdateTh(LPVOID){
-    Sleep(8000);
+DWORD WINAPI CheckUpdateTh(LPVOID lp){
+    struct Guard { ~Guard(){ g_updateChecking.store(false); } } guard;
+    if (g_updateChecking.exchange(true)) return 0;
+
+    const bool force = (lp == reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(1)));
+    if (!force) Sleep(8000);   // 启动后静默等待；手动点击不等待
+
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[64] = L"", path[256] = L"";
@@ -244,7 +275,14 @@ DWORD WINAPI CheckUpdateTh(LPVOID){
         return 0;
     if (wcscmp(host, L"api.github.com") != 0 || !HostIsPublic(host)) return 0;
 
-    HINTERNET ses = WinHttpOpen(L"lumen-update-check", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    if (!force) {
+        time_t now = time(nullptr);
+        int last = RegGet(L"LastUpdateCheck", 0);
+        if (last > 0 && (int)now - last < 86400) return 0;   // 24h 冷却
+    }
+    RegPut(L"LastUpdateCheck", (int)time(nullptr));          // 失败也记时，避免反复重试
+
+    HINTERNET ses = WinHttpOpen(L"Lumen-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses) return 0;
     WinHttpSetTimeouts(ses, 5000, 5000, 5000, 5000);
@@ -288,6 +326,19 @@ DWORD WINAPI CheckUpdateTh(LPVOID){
     if (TagNewer(wtag)) PostMessageW(g_msg, WM_UPDATE, (WPARAM)wtag, 0);
     else free(wtag);
     return 0;
+}
+
+void TriggerUpdateCheck(bool force){
+    if (g_updateChecking.load()) return;
+    CloseHandle(CreateThread(nullptr, 0, CheckUpdateTh,
+                             reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(force ? 1 : 0)), 0, nullptr));
+}
+
+void OpenUpdatePage(){
+    std::wstring url = L"https://github.com/iosvcnm/lumen/releases/latest";
+    if (!g_remoteVer.empty())
+        url = L"https://github.com/iosvcnm/lumen/releases/tag/v" + g_remoteVer;
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
 }
 
 LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp){
@@ -494,6 +545,10 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
         ApplyNames(g_mons);
         MatchSavedSelection();
         OverlayPrune();
+        if (g_hdrSwitching) {              // HDR 按钮切换完成：重建基准锚点并解除防连点锁定
+            g_hdrSwitching = false;
+            CaptureSdrAnchors();
+        }
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
     }
@@ -517,15 +572,24 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
 
 void OnMsgUpdate(WPARAM wp){
     wchar_t* tag = (wchar_t*)wp;
-    if (g_tray && tag) {
-        wchar_t info[256];
-        swprintf(info, 256, tr(S_UPDATEFMT), tag);
-        g_nid.uFlags |= NIF_INFO;
-        wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
-        wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
-        g_nid.dwInfoFlags = NIIF_INFO;
-        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-        g_nid.uFlags &= ~NIF_INFO;
+    if (tag) {
+        std::wstring ver(tag);
+        if (!ver.empty() && (ver[0] == L'v' || ver[0] == L'V')) ver.erase(0, 1);
+        g_remoteVer = ver;                 // 卡片切换为更新提示态
+        if (g_hwnd) { TouchPageCache(); InvalidateRect(g_hwnd, nullptr, FALSE); }
+
+        std::wstring notified = RegGetStr(L"NotifiedVersion", L"");
+        if (g_tray && notified != ver) {   // 同一版本只提醒一次
+            wchar_t info[256];
+            swprintf(info, 256, tr(S_UPDATENOTICE), ver.c_str());
+            g_nid.uFlags |= NIF_INFO;
+            wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
+            wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+            g_nid.dwInfoFlags = NIIF_INFO;
+            Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+            g_nid.uFlags &= ~NIF_INFO;
+            RegPutStr(L"NotifiedVersion", ver);
+        }
     }
     free(tag);
 }
@@ -648,8 +712,8 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         OnMsgUpdate(wp);
         return 0;
 
-    case NIN_BALLOONUSERCLICK:            // 更新气泡被点击 → 打开下载页（气泡里链接原本只是纯文本）
-        ShellExecuteW(nullptr, L"open", L"https://github.com/iosvcnm/lumen/releases/latest", nullptr, nullptr, SW_SHOWNOACTIVATE);
+    case NIN_BALLOONUSERCLICK:            // 更新气泡被点击 → 打开对应 Release 页
+        OpenUpdatePage();
         return 0;
 
     case WM_DISPLAYCHANGE:
@@ -812,7 +876,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     RestoreBrightness();          // 重启后恢复每台屏的上次亮度
     ApplyAutoBrightness();
     BadgeApplyEnabled();          // 任务栏数值贴片（可选，默认关；跟任务栏显隐）
-    CloseHandle(CreateThread(nullptr, 0, CheckUpdateTh, nullptr, 0, nullptr));
+    TriggerUpdateCheck(false);            // 启动 8s 后静默检测（24h 冷却）
 
     // --show：启动后直接展开面板；--settings：直接进设置页；--diag：复制诊断信息后退出
     if (wcsstr(GetCommandLineW(), L"--show")) PostMessageW(g_msg, WM_SHOW, 0, 0);

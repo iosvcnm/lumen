@@ -1,11 +1,13 @@
 #define IDR_DIAL_LIGHT 201
 #define IDR_DIAL_DARK  202
+#define IDR_KNOB_LIGHT 203
+#define IDR_KNOB_DARK  204
 
 1 ICON "lumen.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,5,2,0
-PRODUCTVERSION 1,5,2,0
+FILEVERSION 1,5,3,0
+PRODUCTVERSION 1,5,3,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -15,7 +17,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "lumen"
       VALUE "ProductName", "lumen"
-      VALUE "FileVersion", "1.5.2"
+      VALUE "FileVersion", "1.5.3"
       VALUE "OriginalFilename", "lumen.exe"
       VALUE "LegalCopyright", "MIT"
     END
@@ -29,3 +31,6 @@ END
 // 预烘焙 3D 旋钮底图（静态层，运行时按 DPI 缩放）
 IDR_DIAL_LIGHT RCDATA "assets/dial_light.png"
 IDR_DIAL_DARK  RCDATA "assets/dial_dark.png"
+// 中心 3D 旋钮贴图（纯正圆，含柔和外投影，不含外圈弧槽）
+IDR_KNOB_LIGHT RCDATA "assets/knob_light.png"
+IDR_KNOB_DARK  RCDATA "assets/knob_dark.png"

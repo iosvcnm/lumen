@@ -265,6 +265,49 @@ bool SetSdrWhiteNits(const std::wstring& dev, int nits){
     return DisplayConfigSetDeviceInfo(&s.header) == ERROR_SUCCESS;
 }
 
+bool SetDisplaySdrWhiteLevel(const std::wstring& dev, int nits, bool final){
+    auto it = g_sdrTargets.find(dev);
+    if (it == g_sdrTargets.end()) return false;
+    nits = NormNits(nits);
+    struct WLS { DISPLAYCONFIG_DEVICE_INFO_HEADER header; unsigned int SDRWhiteLevel; unsigned char finalValue; } s{};
+    s.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)0xFFFFFFEE;
+    s.header.size = sizeof(s);
+    s.header.adapterId = it->second.adapter;
+    s.header.id = it->second.id;
+    s.SDRWhiteLevel = (unsigned int)nits * 1000 / 80;
+    s.finalValue = final ? 1 : 0;          // 拖动中不持久化，松手才落盘
+    if (DisplayConfigSetDeviceInfo(&s.header) != ERROR_SUCCESS) return false;
+
+    // 本次设定即该屏的新基准：同步锚点、上次写入值（防止 SyncSdrAnchors 误判为外部改动）
+    // 与内存读数（面板「HDR 基准 XXX nit」与状态行立即刷新，无需等 3s 轮询）
+    it->second.anchorNits = nits;
+    std::wstring key = MonKeyOf(dev);
+    if (!key.empty()) {
+        RegPut((L"SdrAnchor_" + key).c_str(), nits);
+        RegPut((L"SdrLast_" + key).c_str(), nits);
+    }
+    for (auto& m : g_mons)
+        if (m.dev == dev) m.sdrwl = (ULONG)nits * 1000 / 80;
+    return true;
+}
+
+// 系统级 HDR 开关（未公开 API：DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE = 12）。
+// Twinkle Tray 同路径，无需管理员、不写注册表；结构体 { header; value(bit0=enableAdvancedColor) }。
+bool SetAdvancedColorState(const std::wstring& dev, bool enable){
+    auto it = g_sdrTargets.find(dev);
+    if (it == g_sdrTargets.end()) return false;
+    struct SETACS {
+        DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        UINT32 value;                 // bit0 = enableAdvancedColor
+    } s{};
+    s.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE;
+    s.header.size = sizeof(s);
+    s.header.adapterId = it->second.adapter;
+    s.header.id = it->second.id;
+    s.value = enable ? 1u : 0u;
+    return DisplayConfigSetDeviceInfo(&s.header) == ERROR_SUCCESS;
+}
+
 bool SdrWhiteDim(const std::wstring& dev, int pct){
     auto it = g_sdrTargets.find(dev);
     if (it == g_sdrTargets.end()) return false;
@@ -935,6 +978,7 @@ bool RefreshHdrFlags(std::vector<Mon>& mons){
         return false;
     std::map<std::wstring, bool> hdrOf;
     std::map<std::wstring, ULONG> wlOf;
+    std::map<std::wstring, bool> capOf;      // advancedColorSupported（是否支持 HDR 开关）
     std::wstring internalGdi;              // 内置面板对应的 GDI 设备名
     bool anyHdr = false;
     ULONG anyWl = 0;                       // 任一 HDR 路径的白电平（屏被 Scan 丢弃时兜底）
@@ -963,6 +1007,17 @@ bool RefreshHdrFlags(std::vector<Mon>& mons){
             if (DisplayConfigGetDeviceInfo(&b.header) == ERROR_SUCCESS)
                 hdr = (b.value & 2) != 0;   // advancedColorEnabled
         }
+        bool cap = false;
+        {
+            // 显示器是否支持高级色（bit0 = advancedColorSupported）：HDR 开关按钮据此置灰
+            DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ci{};
+            ci.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+            ci.header.size = sizeof(ci);
+            ci.header.adapterId = paths[i].targetInfo.adapterId;
+            ci.header.id = paths[i].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&ci.header) == ERROR_SUCCESS)
+                cap = (ci.value & 1) != 0;
+        }
         ULONG wl = 0;
         {
             struct WLQ { DISPLAYCONFIG_DEVICE_INFO_HEADER header; ULONG SDRWhiteLevel; } w{};
@@ -974,6 +1029,7 @@ bool RefreshHdrFlags(std::vector<Mon>& mons){
         }
         hdrOf[src.viewGdiDeviceName] = hdr;
         wlOf[src.viewGdiDeviceName] = wl;
+        capOf[src.viewGdiDeviceName] = cap;
         {
             // 记录 SDR 白电平写入目标（adapter/target）；锚点只在首次拿到真实值时填，
             // 之后由 CaptureSdrAnchors 在接管时刷新
@@ -1028,6 +1084,14 @@ bool RefreshHdrFlags(std::vector<Mon>& mons){
             now = (it != hdrOf.end()) && it->second;
             auto iw = wlOf.find(key);
             wl = (iw != wlOf.end()) ? iw->second : 0;
+        }
+        {
+            // HDR 能力（advancedColorSupported）：内置屏反查 GDI 名；拓扑异常兜底为 anyHdr
+            bool cap = false;
+            auto ic = capOf.find(key);
+            if (ic != capOf.end()) cap = ic->second;
+            else if (m.wmi && internalGdi.empty()) cap = anyHdr;
+            if (cap != m.hdrCapable) { m.hdrCapable = cap; changed = true; }
         }
         if (now != m.hdr) { m.hdr = now; changed = true; hdrFlip = true; }
         if (wl != m.sdrwl) { m.sdrwl = wl; changed = true; }

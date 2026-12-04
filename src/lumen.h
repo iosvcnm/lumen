@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <ctime>
 #include <atomic>
 #include <algorithm>
 #include <map>
@@ -37,6 +38,8 @@ using namespace Gdiplus;
 static const double PI = 3.14159265358979323846;
 #define IDR_DIAL_LIGHT 201
 #define IDR_DIAL_DARK  202
+#define IDR_KNOB_LIGHT 203
+#define IDR_KNOB_DARK  204
 
 inline constexpr const wchar_t* kMsgClass   = L"LumenMsgWnd";
 inline constexpr const wchar_t* kBcastClass = L"LumenBcastWnd";   // 顶层隐藏：接收系统广播转发给 g_msg
@@ -72,7 +75,7 @@ enum {
     TMR_RESCAN       = 14,  // g_msg 3.5s：显示变化后补一次扫描（切换窗口内不读 DDC，之后拿真实状态）
 };
 
-#define APP_VERSION L"1.5.2"
+#define APP_VERSION L"1.5.3"
 
 #define HK_UP     9001
 #define HK_DOWN   9002
@@ -91,6 +94,7 @@ struct Mon {
     bool primary = false;
     bool wmi = false;
     bool hdr = false;      // Windows 高级色 HDR 激活（OSD 硬件 HDR 检测不到）
+    bool hdrCapable = false;   // 显示器支持高级色/HDR（RefreshHdrFlags 读 advancedColorSupported）
     ULONG sdrwl = 0;       // Windows SDR 内容白电平（HDR 激活时可读，随滑条变化）
     int  pct = 50;
     int  off = 0;          // 单屏偏移（-25..25，仅「全部显示器」同步时叠加）
@@ -170,14 +174,19 @@ extern std::atomic<bool> g_sdrUsed;      // 最近一次写入是否走了 SDR �
 extern std::atomic<bool> g_sdrOverlay;   // SDR 白电平已触底（80 尼特），剩余调光量由遮罩接管
 int  GetSdrWhiteNits(const std::wstring& dev);
 bool SetSdrWhiteNits(const std::wstring& dev, int nits);
+// 系统 HDR 内容亮度（SDR 白电平）设定：final=false 拖动中（不落盘），true 松手提交；
+// 写入后同步该屏锚点 / 上次写入值 / 内存读数（面板「HDR 基准」与状态行即时刷新）
+bool SetDisplaySdrWhiteLevel(const std::wstring& dev, int nits, bool final);
 bool SdrWhiteDim(const std::wstring& dev, int pct);
+bool SetAdvancedColorState(const std::wstring& dev, bool enable);   // 系统级 HDR 开关（未公开 API）
+void ToggleHdr();                                                   // 主面板 HDR 按钮动作
 void CaptureSdrAnchors();
 void RestoreSdrWhiteAll();
 bool SyncSdrAnchors();   // 用户直接拖 Windows「SDR 内容亮度」滑条 → 采纳为新锚点
 extern int g_cfgAuto, g_cfgDelay, g_cfgTheme, g_cfgStart;
 extern int g_idleDim;             // 静止自动降暗开关（注册表 IdleDim，默认开）
 extern int g_idleDimMin;          // 触发降暗的无操作分钟数（1–60，默认 2）
-extern int g_idleDimPct;          // 降暗幅度：降到基准的百分比（10–90，默认 40）
+extern int g_idleDimPct;          // 降暗至：当前使用亮度的百分比（10–90，默认 40）
 extern bool g_idleDimmed;         // 当前处于静止降暗态
 extern int g_dimBase;             // 降暗前基准亮度（恢复目标）
 extern int g_dimTarget;           // 降暗目标亮度
@@ -194,6 +203,8 @@ extern bool g_wantSettings;
 extern int g_setFold;
 extern int g_setHeaderHover;
 extern bool g_ghHover;
+extern std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
+extern std::atomic<bool> g_updateChecking;
 extern UINT g_hkUpMod, g_hkUpVk;
 extern UINT g_hkDownMod, g_hkDownVk;
 extern UINT g_hkShowMod, g_hkShowVk;
@@ -221,7 +232,9 @@ extern HBITMAP g_presDIB;
 extern int g_presW, g_presH;
 extern bool g_scrollAnim;
 extern int g_scrollTo;
-extern bool g_scrollDrag;
+extern bool g_scrollDrag;         // 滚动条拖动中
+extern bool g_hdrWlDrag;          // 设置页「系统 HDR 内容亮度」滑块拖动中（拖动中 final=false）
+extern int  g_hdrWlDragNits;      // 拖动中的临时值（松手才提交 final=true）
 extern std::vector<std::wstring> g_offDevs;
 extern std::vector<int> g_offSaved;
 extern bool g_offAll;
@@ -246,6 +259,7 @@ extern DWORD g_saverInputBase;
 extern std::atomic<bool> g_gammaDead;
 extern std::atomic<bool> g_hdrAny;
 extern std::atomic<ULONG> g_hdrAnyWl;
+extern bool g_hdrSwitching;          // 主面板 HDR 按钮切换中（防连点锁定，TMR_RESCAN 完成后解除）
 extern int g_cfgBadge;
 extern HWND g_badge;
 extern HWND g_badgeInfo;
@@ -280,6 +294,8 @@ extern Bitmap* g_glowBmp;
 extern bool g_glowDark;
 extern Bitmap* g_dialBmp;
 extern bool g_dialBmpDark;
+extern Bitmap* g_knobBmp;
+extern bool g_knobBmpDark;
 extern wchar_t g_osdMode[12];
 extern int g_setHover;
 extern SetLay g_setLay;
@@ -291,37 +307,51 @@ extern HWINEVENTHOOK g_winHook;
 
 static const int   PANEL_W = 400;
 static const int   PANEL_H = 570;
-static const float KNOB_CX = 200.f;
-static const float KNOB_CY = 215.f;   // 底图上移：给底部数值/胶囊留出呼吸
-// dialRect 整体等比缩放：底图与所有沿它定位的动态元素共用此系数。
-// 0.92 = v1.5.0 的 0.955 再按当前收紧后的纵向比例（PCT_Y=364）微缩，保证底座下缘留白
-static const float DIAL_SCALE      = 0.92f;
-static const float KNOB_R  = 110.f;
-static const float DOT_R   = 174.f;
-static const float TRACK_R = 106.f * DIAL_SCALE;   // 底图凹槽平底中线，随 dialRect 缩放
-static const float PCT_Y   = 364.f;   // 数值位置沿用当前校准（收紧弧轨→数值→胶囊的纵向节奏）
-static const float PILL_Y  = 418.f;
-static const float PILL_W  = 196.f;
-static const float PILL_H  = 38.f;
-static const float HINT_Y  = 460.f;
-static const float BTN_CY  = 524.f;
-static const float BTN_R   = 24.f;    // 四按钮整行左右缘 = 200±(1.5*52+24) = 200±102，比胶囊微宽保持居中
-static const float BTN_DX  = 52.f;
-// 主旋钮几何（静态层与动态层共用；数值与 v1.5.0 完全一致，命中测试不受影响）
-// 新拟物旋钮几何：刻度环半径刻意落在 TrackHit 的 146±20 命中带内，
-// 拖拽映射与 v1.5.0 完全一致（TrackHit / DragTo 未改动）。
-// 预烘焙底图：画布 358 逻辑px（含外投影），其中可见底座约 332
-static const float DIAL_CANVAS     = 358.f * DIAL_SCALE;
-static const float NEU_HOUSING_R   = 146.f * DIAL_SCALE;  // 手绘兜底底座半边长
-static const float NEU_HOUSING_RAD = 69.f * DIAL_SCALE;
-static const float WELL_OUTER      = 140.f * DIAL_SCALE;
-static const float WELL_INNER      = 112.f * DIAL_SCALE;
-static const float DIAL_DOT_R      = 106.f * DIAL_SCALE;  // 刻度点环：稳落凹槽平底中心
-static const float DOT_BASE_R      = 3.6f * DIAL_SCALE;
-static const int   DIAL_N          = 30;     // 刻度点数（28~30，避免过密）
-static const float KNOB_SKIRT_R    = 100.f * DIAL_SCALE;
-static const float KNOB_CAP_R      = 88.f * DIAL_SCALE;
-static const float NOTCH_R         = 74.f * DIAL_SCALE;
+// —— 旧版 3D 旋钮底图（400×400 PNG，含轨道槽 + 立体旋钮）：沿用它原有的全部校准值 ——
+// dialRect 整体等比缩放：底图与所有沿它定位的动态元素共用此系数
+static const float DIAL_SCALE  = 0.92f;
+static const float DIAL_CANVAS = 358.f * DIAL_SCALE;
+static const float KNOB_CX = 0.50f * PANEL_W;    // 200
+static const float KNOB_CY = 0.39f * PANEL_H;    // 222.3
+// 角度（GDI+ 角：0°=右，顺时针）：钟面 210° 起 + 300° 跨度，底部 60° 开口
+static const float ARC_START = 120.f;
+static const float ARC_SPAN  = 300.f;
+// 正圆裁剪：底图 400px 内轨道槽 105–131px、台面到 138px、Squircle 外缘暗沟从 ~141px 起。
+// 裁在 136px 只留正圆台面（含轨道槽与旋钮），暗沟与其外的方形底座全部裁掉
+static const float DIAL_CLIP_R = 136.f / 400.f * 358.f * DIAL_SCALE;
+// 天蓝进度弧 + 外层凹陷弧槽（同圆心、同半径、同起止角）
+// 槽宽固定；条宽 = 槽宽 × 52%（浅色蓝条）/ × 42%（深色金条，发光会视觉膨胀故收窄），两侧露出槽底
+// 槽内缘距正圆台面外缘 4px，与圆形底图之间保持清晰界线不粘连
+static const float W_GROOVE   = 0.045f * PANEL_W;                        // 18
+static const float ARC_W      = W_GROOVE * 0.52f;                       // 9.4  浅色蓝条
+static const float ARC_W_DARK = W_GROOVE * 0.42f;                       // 7.6  深色金条
+static const float ARC_R      = DIAL_CLIP_R + 4.f + W_GROOVE * 0.5f;   // 125
+// 旧版刻度环 / 旋钮几何（数值与底图校准完全一致）
+static const float TRACK_R      = 106.f * DIAL_SCALE;   // 刻度点环：稳落凹槽平底中心
+static const float DIAL_DOT_R   = 106.f * DIAL_SCALE;
+static const float DOT_BASE_R   = 3.6f * DIAL_SCALE;
+static const int   DIAL_N       = 30;
+static const float KNOB_SKIRT_R = 100.f * DIAL_SCALE;
+static const float KNOB_CAP_R   = 88.f * DIAL_SCALE;
+static const float NOTCH_R      = 74.f * DIAL_SCALE;
+static const float WELL_OUTER   = 140.f * DIAL_SCALE;   // 手绘兜底用
+static const float WELL_INNER   = 112.f * DIAL_SCALE;
+static const float ICON_R     = 46.f * DIAL_SCALE;      // 中心图标
+static const float ICON_IR    = 28.f * DIAL_SCALE;
+static const float KNOB_CANVAS = 0.64f * PANEL_W;  // 256  旋钮贴图画布（仅底图缺失时兜底）
+// —— 字标 / 百分比 / 控件 / 按钮 ——
+static const float LOGO_Y     = 0.06f * PANEL_H;  // 34.2 字标区顶部
+static const float LOGO_CY    = 44.f;             // 字标墨迹视觉中心：上缘留白 ≈ 与凹槽顶部间距（≈33）
+static const float PCT_Y      = 0.66f * PANEL_H;  // 376.2 百分比
+static const float PILL_Y     = 0.745f * PANEL_H; // 424.65 下拉框
+static const float PILL_W     = 0.48f * PANEL_W;  // 192  下拉框独立水平居中
+static const float PILL_H     = 0.065f * PANEL_H; // 37.05
+static const float HDR_W      = 0.17f * PANEL_W;  // 68
+static const float HDR_GAP    = 0.03f * PANEL_W;  // 12   下拉框右缘 → HDR 按钮
+static const float HINT_Y     = 0.83f * PANEL_H;  // 473.1 状态栏
+static const float BTN_CY     = 0.915f * PANEL_H; // 521.55 底部按钮中心
+static const float BTN_R      = 0.0675f * PANEL_W;// 27  按钮半径
+static const float BTN_DX     = 0.145f * PANEL_W; // 58  按钮中心距
 static const int AUTO_RAMP_TICKS = 25;
 static const UINT AUTO_RAMP_TIMER_MS = 200;
 
@@ -353,11 +383,11 @@ static const int BADGE_HL = 30;
     X(S_BACK, L"←  返回", L"←  Back") \
     X(S_SETTINGS, L"设置", L"Settings") \
     X(S_AUTOSTART, L"开机自启", L"Start with Windows") \
-    X(S_AUTOBR, L"按时间自动调节", L"Time-based auto") \
-    X(S_STARTH, L"开始时间", L"Start") \
-    X(S_ENDH, L"结束时间", L"End") \
-    X(S_DDC, L"DDC 间隔", L"DDC delay") \
-    X(S_STEP, L"步长", L"Step") \
+    X(S_AUTOBR, L"定时昼夜亮度", L"Day/night schedule") \
+    X(S_STARTH, L"日间开始", L"From") \
+    X(S_ENDH, L"夜间开始", L"Until") \
+    X(S_DDC, L"DDC 间隔", L"DDC") \
+    X(S_STEP, L"调节步进", L"Step") \
     X(S_HOTKEYS, L"全局快捷键", L"Global hotkeys") \
     X(S_UP, L"上调", L"Up") \
     X(S_DOWN, L"下调", L"Down") \
@@ -373,10 +403,13 @@ static const int BADGE_HL = 30;
     X(S_BRIGHTDN, L"亮度 -10", L"Brightness -10") \
     X(S_EXIT, L"退出 lumen", L"Exit lumen") \
     X(S_LANG, L"语言", L"Language") \
-    X(S_GAMMA, L"软件调光", L"Software dimming") \
-    X(S_GM_OFF, L"关", L"Off") \
-    X(S_GM_AUTO, L"HDR 下自动", L"Auto under HDR") \
-    X(S_GM_ALWAYS, L"始终开启", L"Always on") \
+    X(S_GAMMA, L"调光方式", L"Dimming") \
+    X(S_GM_OFF, L"仅硬件背光", L"Hardware only") \
+    X(S_GM_AUTO, L"HDR 自动接管", L"HDR auto") \
+    X(S_GM_ALWAYS, L"始终软件接管", L"Software always") \
+    X(S_GM_HINT_AUTO, L"HDR 下调系统白电平，触底后遮罩补暗", L"SDR white level + overlay under HDR") \
+    X(S_GM_HINT_SOFT, L"跳过 DDC/WMI 硬件背光，适合调光失灵的屏幕", L"Skip DDC/WMI for stubborn screens") \
+    X(S_GM_HINT_HW, L"仅用显示器原生背光，HDR 开启时可能无法调暗", L"Backlight only; may not dim under HDR") \
     X(S_OCCUPFMT, L"%ls %ls：组合被占用", L"%ls %ls: combo occupied") \
     X(S_UPDATEFMT, L"lumen 有新版本 %ls\nhttps://github.com/iosvcnm/lumen/releases/latest", L"lumen %ls is available\nhttps://github.com/iosvcnm/lumen/releases/latest") \
     X(S_HDR, L" · HDR", L" · HDR") \
@@ -396,18 +429,42 @@ static const int BADGE_HL = 30;
     X(S_HOOKFAIL, L"键盘钩子安装失败：点击面板后仍可录入", L"Keyboard hook failed: click the panel first to record") \
     X(S_FOLL, L"跟随系统", L"Follow system") \
     X(S_FONTS, L"字体大小", L"Font size") \
-    X(S_DDCKILL, L"精确熄屏（DDC 0xD6）", L"Precise screen off (DDC 0xD6)") \
+    X(S_DDCKILL, L"硬件熄屏", L"Hardware screen off") \
     X(S_KILLWARN, L"该显示器为 KTC/MStar 方案，存在「熄屏后 OSD 永久失效」的已知固件缺陷（详见项目 README）。\n\n仍要使用 DDC 熄屏吗？选「否」将改用系统休眠，无此风险。", L"This monitor (KTC/MStar scaler) has a known firmware defect: screen-off via DDC can permanently break the OSD (see the project README).\n\nStill use DDC screen-off? Choose No to use the system display sleep instead (no risk).") \
+    X(S_KILLWARN_SMALL, L"部分 KTC/MStar 机型可能影响 OSD 菜单，建议保持关闭", L"Some KTC/MStar models may break the OSD menu") \
     X(S_BADGE, L"任务栏数值贴片", L"Taskbar readout") \
     X(S_GHTITLE, L"支持 lumen", L"Support lumen") \
     X(S_GHDESC, L"为项目加星，让更多人发现", L"Star the project to help it grow") \
     X(S_GHSTAR, L"在 GitHub 加星", L"Star on GitHub") \
+    X(S_UPDATETITLE, L"发现新版本 v%ls", L"New version v%ls available") \
+    X(S_UPDATEDESC, L"当前 v%ls · 建议前往获取最新版", L"Current v%ls · get the latest build") \
+    X(S_UPDATEBTN, L"前往更新", L"Get update") \
+    X(S_UPDATEHINT, L"有新版本 v%ls", L"New version v%ls") \
+    X(S_UPDATENOTICE, L"lumen 有新版本 v%ls · 点击前往获取", L"lumen v%ls is available · click to open") \
     X(S_DISPLAYADV, L"亮度与显示", L"Display & Brightness") \
     X(S_UNBOUND, L"未绑定", L"Unbound") \
     X(S_BINDHINT, L"按 Esc 解除绑定", L"Press Esc to unbind") \
     X(S_IDLEDIM, L"静止自动降暗", L"Idle auto-dim") \
-    X(S_IDLEDIMT, L"降暗时间", L"Dim after") \
-    X(S_IDLEDIMP, L"降暗幅度", L"Dim to")
+    X(S_IDLEDIMT, L"降暗时间", L"After") \
+    X(S_IDLEDIMP, L"降暗至", L"Dim to") \
+    X(S_SEC_SCHED, L"定时亮度", L"Schedule") \
+    X(S_SEC_DIM, L"智能降暗", L"Auto dim") \
+    X(S_SEC_HW, L"硬件与兼容", L"Hardware & compatibility") \
+    X(S_HDR_ON, L"点击关闭 HDR", L"Click to disable HDR") \
+    X(S_HDR_OFF, L"点击开启 HDR", L"Click to enable HDR") \
+    X(S_HDR_DISABLED, L"当前显示器不支持 HDR", L"Current monitor doesn't support HDR") \
+    X(S_HDR_MULTI, L"请先选择具体显示器再切换 HDR", L"Select a monitor to toggle HDR") \
+    X(S_HDR_SWITCHING, L"切换中…", L"Switching…") \
+    X(S_HDRWL, L"系统 HDR 内容亮度", L"HDR content brightness") \
+    X(S_HDRWL_HINT, L"仅对当前 HDR 显示器生效 · 基准 = 系统 SDR 白电平", L"Current HDR monitor only · equals the SDR white level") \
+    X(S_HDRWL_OFF, L"当前显示器未开启 HDR，无法调节", L"Turn on HDR for this monitor to adjust") \
+    X(S_HDRBASE, L"HDR 基准", L"HDR base") \
+    X(S_STAT_HDR, L"HDR 基准 %d nit · 当前 %d nit", L"HDR base %d nit · now %d nit") \
+    X(S_STAT_OVERLAY, L"HDR 基准 %d nit · 遮罩补暗中", L"HDR base %d nit · overlay dimming") \
+    X(S_STAT_SDR, L"SDR 背光调光 · 点击切换显示器", L"SDR backlight · click to switch monitor") \
+    X(S_STAT_MIXED, L"多屏同步调光 · 含 HDR 屏", L"Multi-monitor sync · with HDR") \
+    X(S_STAT_MIXED_NO, L"多屏同步调光", L"Multi-monitor sync") \
+    X(S_STAT_CALIB, L"正在校准 HDR 基准…", L"Calibrating HDR base…")
 
 enum {
 #define LUMEN_STR_ID(id, cn, en) id,
@@ -432,6 +489,9 @@ static const wchar_t* const STR_EN[S_COUNT] = {
 #ifndef DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2
 #define DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2 15
 #endif
+#ifndef DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE
+#define DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE 12   // 未公开 API（Twinkle Tray 同路径），切换系统级 HDR
+#endif
 
 // 关闭选中屏幕：
 // - 默认走系统广播 SC_MONITORPOWER=2（Windows 待机同款 DPMS 通路，对显示器无风险）
@@ -444,11 +504,26 @@ static const wchar_t* const kOsdUnsafeVendors[] = { L"SKG" };   // KTC（issue #
 static const int SET_W = 360;
 static const int SET_H = 420;
 
-// ---- 设置页几何：折叠分组布局，绘制与命中判定共用同一份计算，避免两处漂移
-static const float SET_L = 36.f, SET_R = 374.f;   // 右缘贴近滚动条（391），不再留大空档
-static const float SET_HH    = 34.f;   // 分组标题行高
-static const float SET_ROW   = 52.f;   // 通用 / 鼠标与键盘 / 关于 行高
-static const float SET_HKROW = 44.f;   // 快捷键行高
+// ---- 设置页几何：折叠分组布局，绘制与命中判定共用同一份计算，避免两处漂移 ----
+// 排版规格按「100% DPI 屏幕像素」书写，统一除以 UI_SCALE 换算到 400×570 逻辑坐标系，
+// 这样屏幕上的实际尺寸与规格数值一致（面板整体 86% 缩放不再把设置页文字压小）。
+static const float SET_M        = 20.f / UI_SCALE;              // 页面左右外边距
+static const float SET_L        = SET_M;                        // 左侧文字对齐线
+static const float SET_R        = PANEL_W - SET_M;              // 右侧控件对齐线
+static const float SET_TITLE_TOP = 16.f / UI_SCALE;             // 顶部外边距
+static const float SET_TITLE_H  = 40.f / UI_SCALE;              // 顶部标题栏高
+static const float SET_VIEW_TOP = 68.f / UI_SCALE;              // 首个分组标题顶 = 16 + 40 + 12
+static const float SET_GRP_GAP  = 18.f / UI_SCALE;              // 上一组末项底 → 下一组标题顶
+static const float SET_HH       = 18.f / UI_SCALE;              // 分组标题文字行高
+static const float SET_HGAP     = 8.f / UI_SCALE;               // 分组标题 → 首项
+static const float SET_ROW_H    = 36.f / UI_SCALE;              // 单行设置项行高
+static const float SET_ROW2_H   = 48.f / UI_SCALE;              // 带副标题说明项行高
+static const float SET_ROW_GAP  = 6.f / UI_SCALE;               // 同组相邻项垂直间距
+static const float SET_ROW      = SET_ROW_H + SET_ROW_GAP;      // 单行项行距
+static const float SET_ROW2     = SET_ROW2_H + SET_ROW_GAP;     // 说明项行距
+static const float SET_HKROW    = SET_ROW;                      // 快捷键行距
+static const float SET_BOT_M    = 16.f / UI_SCALE;              // 底部外边距
+static const float SET_FOOT_H   = 40.f / UI_SCALE;              // 底部状态行占位（8 间距 + 文字 + 16 底边距）
 static const float GH_CARD_H = 104.f;  // 底部 GitHub 卡片高度（含标题/说明/pill 按钮）
 static const float GH_BTN_W  = 190.f;  // pill 按钮宽度
 static const float GH_BTN_H  = 34.f;   // pill 按钮高度
@@ -457,8 +532,15 @@ static const float GH_BTN_H  = 34.f;   // pill 按钮高度
 static const float MENU_W = 328.f;
 static const float MENU_ITEM_H = 36.f;
 static const float MENU_PAD = 12.f;
+static const float MENU_SEP_H = 9.f;        // 菜单分隔带（上下间距 + 1px 线）
+static const float HDR_WL_MIN = 80.f;       // 系统 HDR 内容亮度范围（尼特）
+static const float HDR_WL_MAX = 480.f;
+static const int   HDR_WL_GRID = 4;         // 系统白电平的写入粒度（尼特）
 
 #define MENU_HIT_CALIB 900   // 菜单页脚「单屏偏移…」行
+#define MENU_HIT_HDR_MINUS 901
+#define MENU_HIT_HDR_PLUS  902
+#define MENU_HIT_HDR_BODY  903
 
 // ---- 内联小函数 ----
 inline int PageH() {
@@ -469,6 +551,9 @@ inline void TouchPageCache() { g_pageCacheDirty = true; }
 
 inline int Scale(int v) { return MulDiv(v, g_dpi, 96); }
 inline float FS(float px) { return px * g_fontScale; }
+// 设置页排版单位：规格按 100% DPI 屏幕像素书写，换算到逻辑坐标；字号另乘用户字体缩放
+inline float SU(float px) { return px / UI_SCALE; }
+inline float SFS(float px) { return px / UI_SCALE * g_fontScale; }
 
 // ---- 函数原型 ----
 void AutoRampStop();
@@ -544,7 +629,7 @@ void DrawAuto(Graphics& g, float cx, float cy, float r, Color c);
 void DrawGear(Graphics& g, float cx, float cy, float r, Color c);
 void DrawPower(Graphics& g, float cx, float cy, float r, Color c);
 void DrawTracked(Graphics& g, const wchar_t* s, Font& f, Brush& b, float cx, float y, float track);
-void CardInsetShadow(Graphics& g, int W, int H);
+void FillPanelCard(Graphics& g, int W, int H);   // 平坦哑光底色 + 1px 淡轮廓（主面板 / 设置页共用）
 void AddSquirclePath(GraphicsPath& p, RectF r, float radius);
 void DrawNeumorphicShadow(Graphics& g, RectF base, float radius, float dx, float dy, float spread, Color color, int steps = 10, float core = 0.35f);
 void DrawInnerShadowClip(Graphics& g, GraphicsPath& path, float dx, float dy, float width, Color color, int steps = 6);
@@ -554,6 +639,7 @@ void DrawSquircleHousing(Graphics& g, RectF r, float radius);
 void DrawRecessedTrackWell(Graphics& g);
 Bitmap* LoadPngFromResource(HINSTANCE hInst, int resId);
 void DrawDialBase(Graphics& g);
+void DrawKnobBase(Graphics& g);
 void DrawDialHoles(Graphics& g);
 void DrawPhysicalKnob(Graphics& g);
 void DrawEngravedCenterIcon(Graphics& g);
@@ -575,7 +661,9 @@ void ShowOsdMode(const wchar_t* m);
 void ToggleTrack(Graphics& g, float x, float y, bool on, bool dark);
 void MiniButton(Graphics& g, float x, float y, bool plus);
 void RefreshSetLayout();
-int SettingsPageH();
+int SettingsPageH();      // 设置页内容总高（末组底 + 底部外边距）
+int SubContentEnd();      // 当前子页（设置 / 校准）内容总高
+float PageClipTop();      // 当前子页内容可视区顶（标题栏之下；校准页另让出说明行）
 RectF SetHeaderRect(int i);
 float SetRowY(int i);
 float SetHkY(int i);
@@ -584,6 +672,12 @@ float SetAdvRowY(int i);
 RectF SetToggleRect(int i);
 RectF SetAdvToggleRect(int i);
 RectF SetGammaValueRect();   // 软件调光三态值胶囊：唯一的点击命中区
+RectF SetHdrWlRowRect();     // 「系统 HDR 内容亮度」整行（起拖区）
+RectF SetHdrWlTrackRect();   // 滑轨视区（含竖向 ± 抓取余量）
+int   HdrWlValue();          // 当前选中屏的 HDR 基准尼特（无 HDR / 读不到时 0）
+bool  HdrWlEnabled();        // 当前选中屏是否可调
+void  ApplyHdrWl(int nits, bool final);
+int   HdrWlNitsFromX(int x);  // 滑轨 x（逻辑坐标）→ 80–480 尼特（20 吸附）
 RectF SetTimeValueRect(int i);
 RectF SetTimeMinusRect(int i);
 RectF SetTimePlusRect(int i);
@@ -613,6 +707,7 @@ RectF SetFontMinusRect();
 RectF SetFontPlusRect();
 RectF GithubCardRect();
 RectF GithubBtnRect();
+RectF VersionHitRect(int H);
 int SubScrollMax();
 void ScrollTo(int ny);
 void ScrollAnimTick();
@@ -631,6 +726,7 @@ float CalRowY(int i);
 RectF CalMinusRect(int i);
 RectF CalPlusRect(int i);
 RectF CalResetRect();
+int  CalibContentEnd();
 void DrawCalibChrome(Graphics& g, int W, int H);
 void DrawCalibContent(Graphics& g, int W, int H);
 void HidePanel();
@@ -644,6 +740,7 @@ void ApplyMonitorSel(int idx);
 void MatchSavedSelection();
 void DrawMonitorMenu(Graphics& g, int W, int H);
 int HitButton(int x, int y);
+RectF HdrBtnRect();
 void OnQuickAction(int idx);
 LRESULT OnPanelMouseMove(HWND hwnd, LPARAM lp);
 void OnPanelMouseLeave(HWND hwnd);
@@ -653,7 +750,13 @@ bool SetAdvClick(HWND hwnd, int x, int sy);
 bool SetHotkeyClick(HWND hwnd, int x, int sy);
 void OnSettingsPageClick(HWND hwnd, int x, int y);
 LRESULT OnPanelLButtonDown(HWND hwnd, LPARAM lp);
-LRESULT OnPanelWheel(HWND hwnd, WPARAM wp);
+LRESULT OnPanelWheel(HWND hwnd, WPARAM wp, LPARAM lp);
+RectF MenuHdrRowRect(int H);
+RectF MenuHdrMinusRect(int H);
+RectF MenuHdrPlusRect(int H);
+RectF MenuHdrValueRect(int H);
+bool  MenuHdrVisible();
+void  MenuHdrStep(int delta);
 LRESULT OnPanelKeyDown(HWND hwnd, WPARAM wp);
 void OnPanelTimer(HWND hwnd, WPARAM wp);
 void OnPanelDragEnd(HWND hwnd);
@@ -694,6 +797,8 @@ void BadgeApplyEnabled();
 bool HostIsPublic(const wchar_t* host);
 bool TagNewer(const wchar_t* tag);
 DWORD WINAPI CheckUpdateTh(LPVOID);
+void TriggerUpdateCheck(bool force);
+void OpenUpdatePage();
 LRESULT CALLBACK MouseLL(int code, WPARAM wp, LPARAM lp);
 void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG, LONG, DWORD, DWORD);
 void RampPost(int pct);

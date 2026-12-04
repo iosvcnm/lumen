@@ -30,7 +30,7 @@ std::atomic<bool> g_failDdc{false};
 int  g_cfgAuto = 0, g_cfgDelay = 25, g_cfgTheme = 0, g_cfgStart = 0;
 int  g_idleDim = 1;             // 静止自动降暗开关（注册表 IdleDim，默认开）
 int  g_idleDimMin = 2;          // 触发降暗的无操作分钟数（1–60，默认 2）
-int  g_idleDimPct = 40;         // 降暗幅度：降到基准的百分比（10–90，默认 40）
+int  g_idleDimPct = 40;         // 降暗至：当前使用亮度的百分比（10–90，默认 40）
 bool g_idleDimmed = false;      // 当前处于静止降暗态
 int  g_dimBase = 0;             // 降暗前基准亮度（恢复目标）
 int  g_dimTarget = 0;           // 降暗目标亮度
@@ -48,6 +48,8 @@ bool g_wantSettings = false;   // 首次建窗时直接进设置页
 int  g_setFold = 0;            // 设置页分组折叠位：bit0 通用 / bit1 快捷键 / bit2 鼠标与键盘 / bit3 关于 / bit4 亮度与显示
 int  g_setHeaderHover = -1;    // 设置页悬停的分组标题（-1 无）
 bool g_ghHover = false;        // 设置页底部 GitHub 卡片按钮悬停
+std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
+std::atomic<bool> g_updateChecking{false};
 UINT g_hkUpMod = MOD_CONTROL, g_hkUpVk = VK_PRIOR;
 UINT g_hkDownMod = MOD_CONTROL, g_hkDownVk = VK_NEXT;
 UINT g_hkShowMod = MOD_CONTROL | MOD_ALT, g_hkShowVk = 'B';
@@ -81,6 +83,8 @@ int     g_presW = 0, g_presH = 0;
 bool    g_scrollAnim = false;     // 滚轮缓动进行中（timer 8 @16ms）
 int     g_scrollTo = 0;
 bool    g_scrollDrag = false;     // 滚动条拖动中（点按/拖动 thumb 直接跳转）
+bool    g_hdrWlDrag = false;      // 设置页 HDR 内容亮度滑块拖动中
+int     g_hdrWlDragNits = 0;      // 拖动中的临时尼特值
 std::vector<std::wstring> g_offDevs;     // 已熄屏的外接 DDC 设备（\\.\DISPLAYn）
 std::vector<int> g_offSaved;             // 与 g_offDevs 对应的熄屏前亮度快照（百分比）
 bool g_offAll = false;                   // 是否同时广播 SC_MONITORPOWER（内置屏 / 「全部显示器」兜底）
@@ -110,6 +114,7 @@ DWORD g_saverInputBase = 0;        // 进入屏保时的最后输入时间戳（
 std::atomic<bool> g_gammaDead{false}; // HDR 下 gamma LUT 不生效（读回校验失败）→ 全区间遮罩
 std::atomic<bool> g_hdrAny{false};    // 任一活动显示路径处于 Windows HDR（屏被 Scan 丢弃时兜底）
 std::atomic<ULONG> g_hdrAnyWl{0};    // 上述路径的 SDR 白电平（提示行 / 基准补偿兜底）
+bool g_hdrSwitching = false;         // 主面板 HDR 按钮切换中：防连点锁定，TMR_RESCAN 完成后解除
 
 // ---- 任务栏数值贴片（可选）：无底框；静止=日/夜小图标，悬停上方=设备名+数值 ----
 int  g_cfgBadge = 0;               // 注册表 TaskbarBadge，默认关
@@ -161,6 +166,9 @@ bool    g_glowDark = false;
 // 底图缓存：仅主题切换时重载（DPI 缩放交给 GDI+ 高质量插值）
 Bitmap* g_dialBmp = nullptr;
 bool    g_dialBmpDark = false;
+// 中心 3D 旋钮贴图缓存：仅主题切换时重载
+Bitmap* g_knobBmp = nullptr;
+bool    g_knobBmpDark = false;
 // ---------------------------------------------------------------- OSD
 
 wchar_t g_osdMode[12] = L"";   // 非空：OSD 显示主题模式而非亮度百分比
