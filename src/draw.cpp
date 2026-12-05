@@ -95,12 +95,21 @@ void DrawAuto(Graphics& g, float cx, float cy, float r, Color c){
             cx + (float)cos(a) * r * 1.0f, cy + (float)sin(a) * r * 1.0f);
     }
     g.DrawEllipse(&p, cx - r * 0.62f, cy - r * 0.62f, r * 1.24f, r * 1.24f);
-    Font f(L"Consolas", r * 1.3f, FontStyleBold, UnitPixel);
-    StringFormat sf;
-    sf.SetAlignment(StringAlignmentCenter);
-    sf.SetLineAlignment(StringAlignmentCenter);
-    SolidBrush b(c);
-    g.DrawString(L"A", -1, &f, RectF(cx - r, cy - r, r * 2, r * 2), &sf, &b);
+
+    // 几何 A：三条线段手绘，外接框严格以 (cx,cy) 为中心。
+    // 与射线/圆环共用同一几何基准，彻底脱离字体基线与 DPI 行高差异。
+    Pen ap(c, r * 0.10f);
+    ap.SetStartCap(LineCapRound);
+    ap.SetEndCap(LineCapRound);
+    const float hw = r * 0.32f;          // 半宽
+    const float hh = r * 0.40f;          // 半高
+    const float topY = cy - hh;
+    const float botY = cy + hh;
+    g.DrawLine(&ap, cx - hw, botY, cx, topY);   // 左斜
+    g.DrawLine(&ap, cx, topY, cx + hw, botY);   // 右斜
+    const float barY = cy + hh * 0.12f;         // 横杠略低于中心，保持 A 的字形识别
+    const float barHalf = hw * 0.56f;           // 两端恰好搭在两条斜腿上
+    g.DrawLine(&ap, cx - barHalf, barY, cx + barHalf, barY);
 }
 
 void DrawGear(Graphics& g, float cx, float cy, float r, Color c){
