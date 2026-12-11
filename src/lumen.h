@@ -53,10 +53,12 @@ inline constexpr const wchar_t* kCfgKey     = L"Software\\lumen";
 #define WM_SHOW   (WM_APP + 2)
 #define WM_AUTOHIDE (WM_APP + 4)
 #define WM_NAMES   (WM_APP + 6)
-#define WM_UPDATE  (WM_APP + 7)   // wParam = new tag string (heap, receiver frees)
+#define WM_UPDATE  (WM_APP + 7)   // wParam = new tag string (heap, receiver frees), lParam = 检查序号
 #define WM_DIM     (WM_APP + 8)   // wParam = dev string (heap), lParam = 遮罩黑度 0-94
 #define WM_BADGEOPEN (WM_APP + 10)  // 双击任务栏贴片：打开主面板（低级鼠标钩子投递）
 #define WM_AUTOGAMMA (WM_APP + 11)  // HDR 下 DDC 被锁，已自动启用软件调光：弹托盘提示
+#define WM_UPDATE_OK   (WM_APP + 12)  // 更新检查完成：无新版本；lParam = 检查序号
+#define WM_UPDATE_FAIL (WM_APP + 13)  // 更新检查完成：失败/超时；lParam = 检查序号
 
 // Timer ID（同一窗口内不重号；不同窗口可各自用同号）：原来全是裸数字，收进枚举防撞号
 enum {
@@ -74,9 +76,32 @@ enum {
     TMR_WAKE_REPLAY  = 13,  // g_msg 700ms：唤醒/屏保退出后延迟重放亮度
     TMR_RESCAN       = 14,  // g_msg 3.5s：显示变化后补一次扫描（切换窗口内不读 DDC，之后拿真实状态）
     TMR_UPDATESPIN   = 15,  // 面板 16ms：卡片圆环检测按钮旋转动画（检查完成后自动停止）
+    TMR_UPDATE_ANIM  = 16,  // g_msg 16ms：圆环实时旋转（面板关闭/重开也不会丢帧）
+    TMR_UPDATE_STATE = 17,  // g_msg 一次性：结果停留结束回落 / 旋转缓停结束后切态
+    TMR_UPDATE_AUTO  = 18,  // g_msg 8s：启动静默检测延迟（不占用 g_updateChecking）
+    TMR_UPDATE_WATCH = 19,  // g_msg 12s：手动检测超时兜底
+    TMR_STARTUP_SCAN = 20,  // g_msg 2.5s：开机自启后补一次显示器枚举（驱动/桌面就绪前首次扫描可能为空）
+    TMR_TRAY_RETRY   = 21,  // g_msg 3s：Explorer 未就绪时托盘注册失败的重试
 };
 
 #define APP_VERSION L"1.5.3"
+
+// —— 检查更新圆环 ——
+// 状态切换与动画参数集中在这里：旋转角速度 × 最小时长 = 视觉上至少转出一段完整弧线，
+// 结果到达后进入二次缓出（角度连续、角速度归零），避免快速响应把旋转硬截断成“抽动”。
+enum class UpdateBtnState {
+    Idle,            // 空闲：金色双弧圆环
+    Checking,        // 检测中：60fps 顺滑旋转
+    UpToDate,        // 无新版本：绿色对勾，停留 1.4s 后回 Idle
+    UpdateAvailable, // 有新版本：圆环 + 向上箭头 + 红点，持久到点击跳转
+    Failed           // 失败/超时：低饱和橙红感叹号，停留 1.5s 后回 Idle
+};
+inline constexpr float UPDATE_SPIN_DEG_PER_MS = 0.38f;  // 360° ≈ 947ms
+inline constexpr DWORD UPDATE_MIN_SPIN_MS     = 760;
+inline constexpr DWORD UPDATE_SETTLE_MS       = 240;
+inline constexpr DWORD UPDATE_OK_HOLD_MS      = 1400;
+inline constexpr DWORD UPDATE_FAIL_HOLD_MS    = 1500;
+inline constexpr DWORD UPDATE_WATCHDOG_MS     = 12000;
 
 #define HK_UP     9001
 #define HK_DOWN   9002
@@ -206,7 +231,17 @@ extern int g_setHeaderHover;
 extern bool g_ghHover;
 extern bool g_updateHover;              // 设置页卡片右下角圆环检测按钮悬停
 extern std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
+extern std::wstring g_updatePendingVer; // 手动检测到的版本：等圆环缓停结束、卡片与红点同步切态
 extern std::atomic<bool> g_updateChecking;
+extern UpdateBtnState g_updateBtnState;       // 圆环可见状态
+extern UpdateBtnState g_updatePendingState;   // 缓停结束后要切换到的结果态（Idle = 无待切换）
+extern bool g_updateCheckManual;              // 本轮检测由手动点击触发（成功/失败需要可见反馈）
+extern ULONG_PTR g_updateCheckSeq;            // 检测序号：丢弃超时/旧线程迟到的结果
+extern ULONGLONG g_updateSpinStart;           // Checking 起始 tick（GetTickCount64）
+extern ULONGLONG g_updateSpinSettleAt;        // 缓停起点（0 = 未安排）
+extern ULONGLONG g_updateSpinStopAt;          // 缓停结束 / 切态时刻
+extern float g_updateSpinAngleAtSettle;       // 缓停起点的旋转角
+extern ULONGLONG g_updateTransientUntil;      // 对勾/感叹号自动回落时刻
 extern UINT g_hkUpMod, g_hkUpVk;
 extern UINT g_hkDownMod, g_hkDownVk;
 extern UINT g_hkShowMod, g_hkShowVk;
@@ -582,6 +617,7 @@ void StopCapture();
 LRESULT CALLBACK LowLevelKey(int code, WPARAM wp, LPARAM lp);
 void StartCapture(int slot);
 void ApplyAutostart(bool on);
+void RepairAutostart();          // 启动时修复旧版写入的未加引号/无 --autostart 的 Run 值
 Pal DarkPal();
 Pal LightPal();
 NeuPal DarkNeu();
@@ -811,11 +847,13 @@ void ApplyAutoBrightness();
 LRESULT OnMsgRawInput(HWND hwnd, LPARAM lp);
 void OnMsgWlCal(WPARAM wp);
 void OnMsgTimer(HWND hwnd, WPARAM wp);
-void OnMsgUpdate(WPARAM wp);
+void OnMsgUpdate(WPARAM wp, LPARAM lp);
+void OnMsgUpdateResult(LPARAM lp, bool ok);
 void OnMsgDisplayChange(HWND hwnd, UINT msg, WPARAM wp);
 void OnMsgClose();
 LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 void RegisterClasses();
 void WriterStart();
 void WriterStop();
+void JoinNameThreadForExit();    // 退出前 join 异步 EDID 名称线程：joinable 的 std::thread 静态析构会 std::terminate
 void WriterClearSick();

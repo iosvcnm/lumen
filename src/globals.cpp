@@ -50,7 +50,17 @@ int  g_setHeaderHover = -1;    // 设置页悬停的分组标题（-1 无）
 bool g_ghHover = false;        // 设置页底部 GitHub 卡片按钮悬停
 bool g_updateHover = false;    // 设置页卡片右下角圆环检测按钮悬停
 std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
+std::wstring g_updatePendingVer; // 手动检测结果：缓停结束后再切卡片，避免文案先跳、圆环后停
 std::atomic<bool> g_updateChecking{false};
+UpdateBtnState g_updateBtnState = UpdateBtnState::Idle;
+UpdateBtnState g_updatePendingState = UpdateBtnState::Idle;
+bool g_updateCheckManual = false;
+ULONG_PTR g_updateCheckSeq = 0;
+ULONGLONG g_updateSpinStart = 0;
+ULONGLONG g_updateSpinSettleAt = 0;
+ULONGLONG g_updateSpinStopAt = 0;
+float g_updateSpinAngleAtSettle = 0.f;
+ULONGLONG g_updateTransientUntil = 0;
 UINT g_hkUpMod = MOD_CONTROL, g_hkUpVk = VK_PRIOR;
 UINT g_hkDownMod = MOD_CONTROL, g_hkDownVk = VK_NEXT;
 UINT g_hkShowMod = MOD_CONTROL | MOD_ALT, g_hkShowVk = 'B';

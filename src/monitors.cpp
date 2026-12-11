@@ -1366,3 +1366,10 @@ void CopyDiagnostics(){
 void WriterStart() { g_writer.Start(); }
 void WriterStop() { g_writer.Stop(); }
 void WriterClearSick() { g_writer.sickUntil.store(0); }
+
+// 退出前收掉异步 EDID 名称线程。std::thread 在 joinable 状态下析构会直接 std::terminate
+// （WER 里表现为 ucrtbase.dll / 0xc0000409 子码 7，发生在 wWinMain 返回后的静态析构段）。
+// 退出看门狗仍在计时：WMI 若卡死超过 3s 会强制结束进程，不会留残留。
+void JoinNameThreadForExit(){
+    if (g_nameTh.joinable()) g_nameTh.join();
+}

@@ -303,6 +303,15 @@ void StartCapture(int slot){
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
+// 统一的 Run 命令：exe 路径必须带引号（路径可能含空格），并带 --autostart 标记，
+// 启动后据此进入“开机路径”的延迟枚举分支；旧版写入的裸路径由 RepairAutostart 就地修正。
+static std::wstring AutostartCommand(){
+    wchar_t path[32768]{};
+    DWORD n = GetModuleFileNameW(nullptr, path, 32768);
+    if (!n || n >= 32768) return L"";
+    return L"\"" + std::wstring(path, n) + L"\" --autostart";
+}
+
 void ApplyAutostart(bool on){
     HKEY k = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER,
@@ -310,13 +319,57 @@ void ApplyAutostart(bool on){
             0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
         return;
     if (on) {
-        wchar_t path[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, path, MAX_PATH);
-        std::wstring cmd = L"\"" + std::wstring(path) + L"\"";
+        std::wstring cmd = AutostartCommand();
+        if (cmd.empty()) { RegCloseKey(k); return; }
         RegSetValueExW(k, L"lumen", 0, REG_SZ, (BYTE*)cmd.c_str(),
                        (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
     } else {
         RegDeleteValueW(k, L"lumen");
+    }
+    RegCloseKey(k);
+}
+
+// 旧版本（或手工）写入的 Run 值可能没有引号、也没有 --autostart。
+// 只在值指向“当前 exe”时修正，避免开发副本运行时把用户的正式自启路径改到开发目录。
+void RepairAutostart(){
+    if (RegGet(L"Autostart", 0) == 0) return;
+
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            0, KEY_QUERY_VALUE | KEY_SET_VALUE, &k) != ERROR_SUCCESS)
+        return;
+
+    wchar_t raw[32768]{};
+    DWORD sz = sizeof(raw), type = 0;
+    if (RegQueryValueExW(k, L"lumen", nullptr, &type, (BYTE*)raw, &sz) == ERROR_SUCCESS &&
+        type == REG_SZ) {
+        std::wstring val(raw);
+        std::wstring target;
+        bool quoted = !val.empty() && val[0] == L'"';
+        if (quoted) {
+            size_t e = val.find(L'"', 1);
+            if (e != std::wstring::npos) target = val.substr(1, e - 1);
+        } else {
+            size_t sp = val.find(L' ');
+            target = val.substr(0, sp == std::wstring::npos ? val.size() : sp);
+        }
+
+        wchar_t cur[32768]{};
+        DWORD n = GetModuleFileNameW(nullptr, cur, 32768);
+        std::wstring cmd = AutostartCommand();
+        bool same = n > 0 && n < 32768 && !target.empty() && _wcsicmp(target.c_str(), cur) == 0;
+        if (!same && !quoted && n > 0 && n < 32768) {
+            // 旧值未加引号且路径内含空格：按“当前 exe 全路径 + 空白/结尾”匹配，避免误判
+            std::wstring curPath(cur, n);
+            same = val.size() >= curPath.size() &&
+                   _wcsnicmp(val.c_str(), curPath.c_str(), curPath.size()) == 0 &&
+                   (val.size() == curPath.size() || iswspace(val[curPath.size()]));
+        }
+        if (same && !cmd.empty() && val != cmd) {
+            RegSetValueExW(k, L"lumen", 0, REG_SZ, (BYTE*)cmd.c_str(),
+                           (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+        }
     }
     RegCloseKey(k);
 }

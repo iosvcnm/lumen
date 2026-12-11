@@ -41,6 +41,10 @@ HICON MakeIcon(int size){
     return ic;
 }
 
+static int s_trayTries = 0;   // 开机自启时 Explorer 可能还没建好托盘，重试若干次
+static bool s_startupMonsEmpty = false;   // 首次枚举没有屏幕：延迟扫描拿到后需要补做亮度恢复
+static int s_startupScanTries = 0;
+
 void AddTray(){
     if (g_tray) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray = false; }
     int s = GetSystemMetrics(SM_CXSMICON);
@@ -58,7 +62,12 @@ void AddTray(){
     g_nid.szTip[127] = 0;
     g_tray = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
     g_nid.uVersion = NOTIFYICON_VERSION;
-    if (g_tray) Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
+    if (g_tray) {
+        s_trayTries = 0;
+        Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
+    } else if (g_msg) {
+        SetTimer(g_msg, TMR_TRAY_RETRY, 3000, nullptr);   // Explorer 未就绪：稍后重试
+    }
 
     // 托盘滚轮走 Raw Input（EarTrumpet 同款）：Win11 不向溢出面板图标转发 WM_MOUSEWHEEL，
     // 但原始输入直达本进程，配合图标矩形命中即可，无需 explorer 参与。幂等注册。
@@ -259,11 +268,29 @@ bool TagNewer(const wchar_t* tag){
     return b3 > a3;
 }
 
-DWORD WINAPI CheckUpdateTh(LPVOID lp){
-    struct Guard { ~Guard(){ g_updateChecking.store(false); } } guard;   // 结束后复位，圆环动画随之停止
+struct UpdateCheckJob { ULONG_PTR seq; };
 
-    const bool force = (lp == reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(1)));
-    if (!force) Sleep(8000);   // 启动后静默等待；手动点击不等待
+DWORD WINAPI CheckUpdateTh(LPVOID lp){
+    std::unique_ptr<UpdateCheckJob> job((UpdateCheckJob*)lp);
+    const ULONG_PTR seq = job->seq;
+
+    // 所有提前 return 都由析构补发 Failed：手动检测不会永远停在「检查中」。
+    // 结果只投递消息，不在工作线程碰 UI 状态（序号用于丢弃超时后迟到的旧结果）。
+    struct Report {
+        ULONG_PTR seq;
+        bool posted = false;
+        ~Report(){
+            if (!posted) PostMessageW(g_msg, WM_UPDATE_FAIL, 0, (LPARAM)seq);
+        }
+        void UpToDate(){
+            posted = true;
+            PostMessageW(g_msg, WM_UPDATE_OK, 0, (LPARAM)seq);
+        }
+        void Available(wchar_t* tag){
+            posted = true;
+            if (!PostMessageW(g_msg, WM_UPDATE, (WPARAM)tag, (LPARAM)seq)) free(tag);
+        }
+    } report{seq};
 
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
@@ -274,11 +301,6 @@ DWORD WINAPI CheckUpdateTh(LPVOID lp){
         return 0;
     if (wcscmp(host, L"api.github.com") != 0 || !HostIsPublic(host)) return 0;
 
-    if (!force) {
-        time_t now = time(nullptr);
-        int last = RegGet(L"LastUpdateCheck", 0);
-        if (last > 0 && (int)now - last < 86400) return 0;   // 24h 冷却
-    }
     RegPut(L"LastUpdateCheck", (int)time(nullptr));          // 失败也记时，避免反复重试
 
     HINTERNET ses = WinHttpOpen(L"Lumen-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -290,6 +312,7 @@ DWORD WINAPI CheckUpdateTh(LPVOID lp){
                                              WINHTTP_DEFAULT_ACCEPT_TYPES,
                                              WINHTTP_FLAG_SECURE) : nullptr;
     std::string body;
+    bool httpOk = false;
     if (req && WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(req, nullptr)) {
@@ -297,6 +320,7 @@ DWORD WINAPI CheckUpdateTh(LPVOID lp){
         WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
         if (status == 200) {
+            httpOk = true;
             for (;;) {
                 DWORD rd = 0;
                 char buf[4096];
@@ -310,6 +334,8 @@ DWORD WINAPI CheckUpdateTh(LPVOID lp){
     if (con) WinHttpCloseHandle(con);
     if (ses) WinHttpCloseHandle(ses);
 
+    if (!httpOk) return 0;
+
     size_t p = body.find("\"tag_name\":\"v");
     if (p == std::string::npos) p = body.find("\"tag_name\":\"");
     if (p == std::string::npos) return 0;
@@ -322,15 +348,158 @@ DWORD WINAPI CheckUpdateTh(LPVOID lp){
     wchar_t* wtag = (wchar_t*)malloc(wlen * sizeof(wchar_t));
     if (!wtag) return 0;
     MultiByteToWideChar(CP_UTF8, 0, tag.c_str(), -1, wtag, wlen);
-    if (TagNewer(wtag)) PostMessageW(g_msg, WM_UPDATE, (WPARAM)wtag, 0);
-    else free(wtag);
+    if (!TagNewer(wtag)) { free(wtag); report.UpToDate(); return 0; }
+    report.Available(wtag);
     return 0;
 }
 
+// —— 检查更新：结果态、最小时长与收尾 ——
+// 视觉状态只在主线程改；工作线程只负责投递 WM_UPDATE / WM_UPDATE_OK / WM_UPDATE_FAIL。
+static void StopUpdateTimers(){
+    KillTimer(g_msg, TMR_UPDATE_ANIM);
+    KillTimer(g_msg, TMR_UPDATE_WATCH);
+    KillTimer(g_msg, TMR_UPDATE_STATE);
+}
+
+static void ApplyVisibleResult(UpdateBtnState result){
+    ULONGLONG now = GetTickCount64();
+    g_updatePendingState = UpdateBtnState::Idle;
+    g_updateChecking.store(false);
+    g_updateCheckManual = false;
+    g_updateSpinSettleAt = g_updateSpinStopAt = 0;
+    g_updateSpinAngleAtSettle = 0.f;
+    StopUpdateTimers();
+
+    bool cardChanged = false;
+    if (result == UpdateBtnState::UpToDate) {
+        g_updateBtnState = UpdateBtnState::UpToDate;
+        g_updateTransientUntil = now + UPDATE_OK_HOLD_MS;
+        SetTimer(g_msg, TMR_UPDATE_STATE, UPDATE_OK_HOLD_MS, nullptr);
+        if (!g_remoteVer.empty()) { g_remoteVer.clear(); cardChanged = true; }   // 远端已撤销发布
+        g_updatePendingVer.clear();
+    } else if (result == UpdateBtnState::Failed) {
+        g_updateBtnState = UpdateBtnState::Failed;
+        g_updateTransientUntil = now + UPDATE_FAIL_HOLD_MS;
+        SetTimer(g_msg, TMR_UPDATE_STATE, UPDATE_FAIL_HOLD_MS, nullptr);
+        g_updatePendingVer.clear();
+    } else {   // UpdateAvailable：持久显示到用户点击跳转
+        g_updateBtnState = UpdateBtnState::UpdateAvailable;
+        g_updateTransientUntil = 0;
+        if (!g_updatePendingVer.empty()) {   // 手动检测：卡片文案/红点与圆环在同一帧切态
+            g_remoteVer = g_updatePendingVer;
+            g_updatePendingVer.clear();
+            cardChanged = true;
+        }
+    }
+    if (g_hwnd) {
+        if (cardChanged) TouchPageCache();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+}
+
+static void CompleteUpdateCheck(UpdateBtnState result){
+    if (!g_updateCheckManual) {          // 启动静默检测：成功/失败都不打扰，只吸收「有新版本」
+        g_updateChecking.store(false);
+        g_updatePendingState = UpdateBtnState::Idle;
+        g_updateBtnState = (result == UpdateBtnState::UpdateAvailable)
+                         ? UpdateBtnState::UpdateAvailable : UpdateBtnState::Idle;
+        if (result == UpdateBtnState::UpdateAvailable && !g_updatePendingVer.empty()) {
+            g_remoteVer = g_updatePendingVer;
+            g_updatePendingVer.clear();
+            if (g_hwnd) TouchPageCache();
+        }
+        StopUpdateTimers();
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    // 手动检测：至少转够 UPDATE_MIN_SPIN_MS；结果到达后进入二次缓出，
+    // 用一段角度连续、角速度归零的减速把「检查中 → 结果」接起来（而不是原地冻结再跳变）。
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG stopAt = now + UPDATE_SETTLE_MS;
+    ULONGLONG minStop = g_updateSpinStart + UPDATE_MIN_SPIN_MS;
+    if (stopAt < minStop) stopAt = minStop;
+    ULONGLONG settleAt = stopAt - UPDATE_SETTLE_MS;
+    if (settleAt < now) settleAt = now;
+    g_updateSpinSettleAt = settleAt;
+    g_updateSpinStopAt = stopAt;
+    g_updateSpinAngleAtSettle = UPDATE_SPIN_DEG_PER_MS * (float)(settleAt - g_updateSpinStart);
+    g_updatePendingState = result;
+    KillTimer(g_msg, TMR_UPDATE_WATCH);
+    KillTimer(g_msg, TMR_UPDATE_STATE);
+    SetTimer(g_msg, TMR_UPDATE_STATE, (UINT)(stopAt - now), nullptr);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void BeginUpdateThread(bool manual){
+    if (g_updateChecking.exchange(true)) return;
+    if (manual) {
+        ULONGLONG now = GetTickCount64();
+        KillTimer(g_msg, TMR_UPDATE_AUTO);
+        KillTimer(g_msg, TMR_UPDATE_STATE);
+        g_updateCheckManual = true;
+        g_updateBtnState = UpdateBtnState::Checking;
+        g_updatePendingState = UpdateBtnState::Idle;
+        g_updateSpinStart = now;
+        g_updateSpinSettleAt = g_updateSpinStopAt = 0;
+        g_updateSpinAngleAtSettle = 0.f;
+        g_updateTransientUntil = 0;
+        g_updatePendingVer.clear();
+        SetTimer(g_msg, TMR_UPDATE_ANIM, 16, nullptr);           // 60fps 实时层重绘
+        SetTimer(g_msg, TMR_UPDATE_WATCH, UPDATE_WATCHDOG_MS, nullptr);
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+    } else {
+        g_updateCheckManual = false;
+        g_updatePendingVer.clear();
+    }
+
+    ULONG_PTR seq = ++g_updateCheckSeq;
+    auto* job = new UpdateCheckJob{seq};
+    HANDLE th = CreateThread(nullptr, 0, CheckUpdateTh, job, 0, nullptr);
+    if (th) {
+        CloseHandle(th);
+    } else {
+        delete job;
+        g_updateChecking.store(false);
+        if (manual) CompleteUpdateCheck(UpdateBtnState::Failed);
+    }
+}
+
 void TriggerUpdateCheck(bool force){
-    if (g_updateChecking.exchange(true)) return;   // 先占位，UI 立即进入检测中动画；线程结束由 Guard 复位
-    CloseHandle(CreateThread(nullptr, 0, CheckUpdateTh,
-                             reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(force ? 1 : 0)), 0, nullptr));
+    if (force) {
+        // 已知有更新：圆环此时是「前往更新」入口，点击直接跳转（与卡片主按钮一致）
+        if (g_updateBtnState == UpdateBtnState::UpdateAvailable && !g_remoteVer.empty()) {
+            OpenUpdatePage();
+            return;
+        }
+        if (g_updateChecking.load()) {
+            // 启动静默检测在途：升级为可见检测（结果按手动反馈），已可见则防抖忽略
+            if (g_updateCheckManual) return;
+            g_updateCheckManual = true;
+            g_updateBtnState = UpdateBtnState::Checking;
+            g_updatePendingState = UpdateBtnState::Idle;
+            g_updateSpinStart = GetTickCount64();
+            g_updateSpinSettleAt = g_updateSpinStopAt = 0;
+            g_updateSpinAngleAtSettle = 0.f;
+            g_updateTransientUntil = 0;
+            g_updatePendingVer.clear();
+            KillTimer(g_msg, TMR_UPDATE_AUTO);
+            KillTimer(g_msg, TMR_UPDATE_STATE);
+            SetTimer(g_msg, TMR_UPDATE_ANIM, 16, nullptr);
+            SetTimer(g_msg, TMR_UPDATE_WATCH, UPDATE_WATCHDOG_MS, nullptr);
+            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            return;
+        }
+        BeginUpdateThread(true);
+        return;
+    }
+
+    // 启动静默检测：先按 24h 冷却决定是否安排；8 秒延迟只挂一次性 timer，
+    // 不提前占用 g_updateChecking（否则用户在延迟窗口内点击会被误判为“检查中”而没反馈）。
+    if (g_updateChecking.load()) return;
+    time_t now = time(nullptr);
+    int last = RegGet(L"LastUpdateCheck", 0);
+    if (last > 0 && (int)now - last < 86400) return;
+    SetTimer(g_msg, TMR_UPDATE_AUTO, 8000, nullptr);
 }
 
 void OpenUpdatePage(){
@@ -567,30 +736,111 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
         if (changed && g_hwnd)
             InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
     }
+    if (wp == TMR_UPDATE_ANIM) {                   // 圆环 60fps 重绘：状态结束自动停表
+        if (!g_updateChecking.load() || g_updateBtnState != UpdateBtnState::Checking) {
+            KillTimer(g_msg, TMR_UPDATE_ANIM);
+            return;
+        }
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (wp == TMR_UPDATE_STATE) {                  // 缓停结束切结果态 / 对勾感叹号超时回落
+        KillTimer(g_msg, TMR_UPDATE_STATE);
+        if (g_updatePendingState != UpdateBtnState::Idle) {
+            ApplyVisibleResult(g_updatePendingState);
+        } else if ((g_updateBtnState == UpdateBtnState::UpToDate ||
+                    g_updateBtnState == UpdateBtnState::Failed) &&
+                   GetTickCount64() >= g_updateTransientUntil) {
+            g_updateBtnState = UpdateBtnState::Idle;
+            g_updateTransientUntil = 0;
+            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        }
+        return;
+    }
+    if (wp == TMR_UPDATE_AUTO) {                   // 启动 8s 后静默检测（此时才占用 g_updateChecking）
+        KillTimer(g_msg, TMR_UPDATE_AUTO);
+        if (!g_updateChecking.load()) BeginUpdateThread(false);
+        return;
+    }
+    if (wp == TMR_UPDATE_WATCH) {                  // 手动检测超时兜底：网络层卡死也不再无限旋转
+        KillTimer(g_msg, TMR_UPDATE_WATCH);
+        if (g_updateChecking.load() && g_updatePendingState == UpdateBtnState::Idle)
+            CompleteUpdateCheck(UpdateBtnState::Failed);
+        return;
+    }
+    if (wp == TMR_STARTUP_SCAN) {                  // 开机自启：等驱动/桌面稳定后补一次枚举
+        KillTimer(g_msg, TMR_STARTUP_SCAN);
+        bool wasEmpty = s_startupMonsEmpty;
+        std::vector<Mon> fresh = Scan();
+        if (!fresh.empty()) {
+            g_mons = std::move(fresh);
+            ApplyNames(g_mons);
+            MatchSavedSelection();
+            OverlayPrune();
+            if (wasEmpty) {                        // 首次扫描为空：现在才拿到屏幕，补做恢复
+                RestoreBrightness(true);
+                ApplyAutoBrightness();
+                BadgeApplyEnabled();
+            }
+            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            s_startupMonsEmpty = false;
+            s_startupScanTries = 0;
+        } else if (wasEmpty && ++s_startupScanTries < 3) {
+            SetTimer(g_msg, TMR_STARTUP_SCAN, 3000, nullptr);   // 驱动仍未就绪：再等一轮
+        } else {
+            s_startupScanTries = 0;
+        }
+        return;
+    }
+    if (wp == TMR_TRAY_RETRY) {                    // Explorer 晚于自启就绪时补注册托盘图标
+        KillTimer(g_msg, TMR_TRAY_RETRY);
+        if (g_tray) { s_trayTries = 0; return; }
+        if (++s_trayTries <= 10) AddTray();
+        else s_trayTries = 0;
+        return;
+    }
 }
 
-void OnMsgUpdate(WPARAM wp){
+void OnMsgUpdate(WPARAM wp, LPARAM lp){
     wchar_t* tag = (wchar_t*)wp;
+    // 超时后迟到的旧结果 / 已进入缓停的重复结果一律丢弃（序号 + 待切换态双保险）
+    if ((ULONG_PTR)lp != g_updateCheckSeq || g_updatePendingState != UpdateBtnState::Idle ||
+        (!g_updateChecking.load() && g_updateBtnState != UpdateBtnState::Checking)) {
+        free(tag);
+        return;
+    }
+    bool manual = g_updateCheckManual;
     if (tag) {
         std::wstring ver(tag);
         if (!ver.empty() && (ver[0] == L'v' || ver[0] == L'V')) ver.erase(0, 1);
-        g_remoteVer = ver;                 // 卡片切换为更新提示态
-        if (g_hwnd) { TouchPageCache(); InvalidateRect(g_hwnd, nullptr, FALSE); }
+        if (manual) {
+            g_updatePendingVer = ver;      // 等圆环缓停结束再切卡片，避免文案先跳、圆环后停
+        } else {
+            g_remoteVer = ver;             // 卡片切换为更新提示态
+            if (g_hwnd) { TouchPageCache(); InvalidateRect(g_hwnd, nullptr, FALSE); }
 
-        std::wstring notified = RegGetStr(L"NotifiedVersion", L"");
-        if (g_tray && notified != ver) {   // 同一版本只提醒一次
-            wchar_t info[256];
-            swprintf(info, 256, tr(S_UPDATENOTICE), ver.c_str());
-            g_nid.uFlags |= NIF_INFO;
-            wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
-            wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
-            g_nid.dwInfoFlags = NIIF_INFO;
-            Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-            g_nid.uFlags &= ~NIF_INFO;
-            RegPutStr(L"NotifiedVersion", ver);
+            std::wstring notified = RegGetStr(L"NotifiedVersion", L"");
+            if (g_tray && notified != ver) {   // 启动静默检测：同一版本只提醒一次
+                wchar_t info[256];
+                swprintf(info, 256, tr(S_UPDATENOTICE), ver.c_str());
+                g_nid.uFlags |= NIF_INFO;
+                wcsncpy(g_nid.szInfo, info, 255); g_nid.szInfo[255] = 0;
+                wcsncpy(g_nid.szInfoTitle, L"lumen", 63); g_nid.szInfoTitle[63] = 0;
+                g_nid.dwInfoFlags = NIIF_INFO;
+                Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+                g_nid.uFlags &= ~NIF_INFO;
+                RegPutStr(L"NotifiedVersion", ver);
+            }
         }
     }
     free(tag);
+    CompleteUpdateCheck(UpdateBtnState::UpdateAvailable);
+}
+
+void OnMsgUpdateResult(LPARAM lp, bool ok){
+    if ((ULONG_PTR)lp != g_updateCheckSeq) return;                    // 旧线程迟到的结果
+    if (!g_updateChecking.load() || g_updatePendingState != UpdateBtnState::Idle) return;
+    CompleteUpdateCheck(ok ? UpdateBtnState::UpToDate : UpdateBtnState::Failed);
 }
 
 void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
@@ -708,7 +958,15 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
 
     case WM_UPDATE:
-        OnMsgUpdate(wp);
+        OnMsgUpdate(wp, lp);
+        return 0;
+
+    case WM_UPDATE_OK:
+        OnMsgUpdateResult(lp, true);
+        return 0;
+
+    case WM_UPDATE_FAIL:
+        OnMsgUpdateResult(lp, false);
         return 0;
 
     case NIN_BALLOONUSERCLICK:            // 更新气泡被点击 → 打开对应 Release 页
@@ -811,8 +1069,34 @@ void RegisterClasses(){
 }
 
 
+// 开机自启时 Windows 的工作目录可能是 System32。lumen 目前不读相对路径文件，
+// 仍统一切到 exe 所在目录，避免后续新增资源/配置读取时出现“双击能跑、自启退出”的差异。
+static void SetExeDirectoryAsCwd(){
+    std::vector<wchar_t> buf(32768);
+    DWORD n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
+    if (!n || n >= buf.size()) return;
+    std::wstring path(buf.data(), n);
+    size_t p = path.find_last_of(L"\\/");
+    if (p == std::wstring::npos || p == 0) return;
+    path.resize(p == 2 && path[1] == L':' ? 3 : p);   // C:\lumen.exe → "C:\"
+    SetCurrentDirectoryW(path.c_str());
+}
+
+static bool HasCmdArg(const wchar_t* name){
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return false;
+    bool found = false;
+    for (int i = 1; i < argc; ++i)
+        if (_wcsicmp(argv[i], name) == 0) { found = true; break; }
+    LocalFree(argv);
+    return found;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     g_inst = hInst;
+    SetExeDirectoryAsCwd();
+    const bool autostart = HasCmdArg(L"--autostart");
 
     typedef BOOL(WINAPI* PFN_CTX)(HANDLE);
     auto setctx = (PFN_CTX)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"),
@@ -821,9 +1105,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     HANDLE mtx = CreateMutexW(nullptr, TRUE, L"lumen.single.instance");
     if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
-        // 已有实例在跑：唤起它的面板后退出（再次双击 exe = 弹面板）
-        if (HWND prev = FindWindowW(kMsgClass, nullptr))
-            PostMessageW(prev, WM_SHOW, 0, 0);
+        // 已有实例在跑：用户再次双击 exe 时唤起面板；开机自启则安静退出，不抢前台
+        if (!autostart) {
+            if (HWND prev = FindWindowW(kMsgClass, nullptr))
+                PostMessageW(prev, WM_SHOW, 0, 0);
+        }
         return 0;
     }
 
@@ -836,6 +1122,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     GdiplusStartup(&tok, &gi, nullptr);
 
     LoadConfig();
+    RepairAutostart();     // 旧版 Run 值（无引号/无 --autostart）就地修正，只改指向当前 exe 的条目
     LoadTheme();
     RegisterClasses();
 
@@ -875,6 +1162,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     RestoreBrightness();          // 重启后恢复每台屏的上次亮度
     ApplyAutoBrightness();
     BadgeApplyEnabled();          // 任务栏数值贴片（可选，默认关；跟任务栏显隐）
+
+    // 开机自启：登录瞬间显卡驱动/桌面可能还没就绪，首次枚举可能为空或只拿到一半。
+    // 2.5s 后补一次；仍为空则每 3s 再试，最多 3 轮。手动启动且首扫正常时不打扰。
+    s_startupMonsEmpty = g_mons.empty();
+    if (autostart || s_startupMonsEmpty)
+        SetTimer(g_msg, TMR_STARTUP_SCAN, 2500, nullptr);
+
     TriggerUpdateCheck(false);            // 启动 8s 后静默检测（24h 冷却）
 
     // --show：启动后直接展开面板；--settings：直接进设置页；--diag：复制诊断信息后退出
@@ -906,6 +1200,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }).detach();
 
     WriterStop();
+    JoinNameThreadForExit(); // 必须收掉异步 EDID 名称线程：joinable 的 std::thread 在静态析构时 abort
     RestoreRampsAll();       // 退出：把备份的原始 gamma LUT 写回
     OverlayCloseAll();
     UnregisterHotKey(g_msg, HK_UP);

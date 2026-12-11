@@ -371,22 +371,172 @@ void DrawGitHubMark(Graphics& g, float cx, float cy, float r, Color c){
     g.DrawArc(&p, cx + r*0.15f, cy + r*0.18f, r*1.55f, r*1.15f, 250, 105);
 }
 
-static void DrawRefreshIcon(Graphics& g, float cx, float cy, float r, Color c, float rotDeg){
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
+// —— 检查更新圆环：实时层绘制 ——
+// 圆环不再画进 content 缓存位图：缓存只在 TouchPageCache 时重建，16ms 定时器单纯 Invalidate
+// 并不会让弧线转动（旧实现的实际表现是静止，完成后又从任意角度跳回 0°）。
+// 这里统一在 DrawSettingsStatus 里每帧绘制，所有状态共用同一个圆心，避免整数字形包围盒带来 1px 位移。
+static Color UpdateGold(){
+    return g_dark ? Color(255, 240, 184, 94) : Color(255, 172, 124, 48);
+}
+static Color UpdateGoldBright(){
+    return g_dark ? Color(255, 255, 217, 143) : Color(255, 200, 148, 62);
+}
+static Color UpdateOkColor(){
+    return g_dark ? Color(255, 126, 212, 156) : Color(255, 44, 142, 88);
+}
+static Color UpdateFailColor(){
+    return g_dark ? Color(255, 232, 152, 118) : Color(255, 194, 96, 68);
+}
+static Color UpdateDotColor(){
+    return g_dark ? Color(255, 236, 104, 104) : Color(255, 205, 72, 72);
+}
+
+static UpdateBtnState UpdateShownState(){
+    // 后台启动检测先到、设置页后打开：状态直接呈现为「有新版本」
+    if (g_updateBtnState == UpdateBtnState::Idle && !g_remoteVer.empty())
+        return UpdateBtnState::UpdateAvailable;
+    return g_updateBtnState;
+}
+
+// 角度由时间推导；结果到达后进入二次缓出，保证减速段起点的角速度与匀速段连续
+static float UpdateSpinAngle(){
+    if (!g_updateSpinStart) return 0.f;
+    ULONGLONG now = GetTickCount64();
+    float a;
+    if (g_updateSpinSettleAt && g_updateSpinStopAt > g_updateSpinSettleAt &&
+        now >= g_updateSpinSettleAt) {
+        float dur = (float)(g_updateSpinStopAt - g_updateSpinSettleAt);
+        float f = (now >= g_updateSpinStopAt) ? 1.f
+                                              : (float)(now - g_updateSpinSettleAt) / dur;
+        float ease = 1.f - (1.f - f) * (1.f - f);
+        a = g_updateSpinAngleAtSettle + UPDATE_SPIN_DEG_PER_MS * dur * 0.5f * ease;
+    } else {
+        a = UPDATE_SPIN_DEG_PER_MS * (float)(now - g_updateSpinStart);
+    }
+    a = fmodf(a, 360.f);
+    return a < 0.f ? a + 360.f : a;
+}
+
+// 空闲 / 检测中的双弧圆环：两段 120° 弧 + 顺时针箭头，180° 旋转对称
+static void DrawSpinGlyph(Graphics& g, float cx, float cy, float r, Color c, float rotDeg){
     Pen p(c, 1.5f);
     p.SetStartCap(LineCapRound);
     p.SetEndCap(LineCapRound);
-    g.DrawArc(&p, cx - r, cy - r, r * 2, r * 2, rotDeg, 300.f);   // 留 60° 缺口的环形箭头
-    float a0 = rotDeg * (float)PI / 180.f;                         // 缺口处箭头
-    float px = cx + r * (float)cos(a0), py = cy + r * (float)sin(a0);
-    float tx = -(float)sin(a0), ty = (float)cos(a0);
-    float nx = (float)cos(a0), ny = (float)sin(a0);
-    PointF tip = { px + 4.f * tx, py + 4.f * ty };
-    PointF b1  = { px - 0.5f * tx + 2.4f * nx, py - 0.5f * ty + 2.4f * ny };
-    PointF b2  = { px - 0.5f * tx - 2.4f * nx, py - 0.5f * ty - 2.4f * ny };
-    PointF tri[3] = { tip, b1, b2 };
-    SolidBrush bb(c);
-    g.FillPolygon(&bb, tri, 3);
+    const float base[2] = { 20.f, 200.f };
+    for (float b : base) {
+        float st = b + rotDeg;
+        g.DrawArc(&p, cx - r, cy - r, r * 2, r * 2, st, 120.f);
+        float ae = (st + 120.f) * (float)PI / 180.f;       // 弧末端：沿切线指向箭头
+        float px = cx + r * (float)cos(ae), py = cy + r * (float)sin(ae);
+        float tx = -(float)sin(ae), ty = (float)cos(ae);
+        float nx = (float)cos(ae), ny = (float)sin(ae);
+        PointF tip = { px + 3.0f * tx, py + 3.0f * ty };
+        PointF b1  = { px - 0.6f * tx + 1.8f * nx, py - 0.6f * ty + 1.8f * ny };
+        PointF b2  = { px - 0.6f * tx - 1.8f * nx, py - 0.6f * ty - 1.8f * ny };
+        PointF tri[3] = { tip, b1, b2 };
+        SolidBrush bb(c);
+        g.FillPolygon(&bb, tri, 3);
+    }
+}
+
+static void DrawCheckGlyph(Graphics& g, float cx, float cy, Color c){
+    Pen p(c, 1.8f);
+    p.SetStartCap(LineCapRound);
+    p.SetEndCap(LineCapRound);
+    g.DrawLine(&p, cx - 4.3f, cy + 0.1f, cx - 1.3f, cy + 3.1f);
+    g.DrawLine(&p, cx - 1.3f, cy + 3.1f, cx + 4.4f, cy - 3.5f);
+}
+
+static void DrawAlertGlyph(Graphics& g, float cx, float cy, Color c){
+    Pen p(c, 1.8f);
+    p.SetStartCap(LineCapRound);
+    p.SetEndCap(LineCapRound);
+    g.DrawLine(&p, cx, cy - 4.4f, cx, cy + 0.4f);
+    SolidBrush b(c);
+    g.FillEllipse(&b, cx - 1.05f, cy + 2.9f, 2.1f, 2.1f);
+}
+
+static void DrawUpGlyph(Graphics& g, float cx, float cy, Color c){
+    Pen p(c, 1.7f);
+    p.SetStartCap(LineCapRound);
+    p.SetEndCap(LineCapRound);
+    g.DrawLine(&p, cx, cy + 4.2f, cx, cy - 1.7f);
+    PointF tri[3] = { { cx, cy - 5.0f }, { cx - 3.0f, cy - 1.7f }, { cx + 3.0f, cy - 1.7f } };
+    SolidBrush b(c);
+    g.FillPolygon(&b, tri, 3);
+}
+
+static void DrawUpdateBadge(Graphics& g, float cx, float cy){
+    float bx = cx + 7.0f, by = cy - 7.0f, br = 3.0f;
+    SolidBrush halo(g_pal.menuBg);                         // 与卡片同色的隔离环，压住圆环描边
+    g.FillEllipse(&halo, bx - br - 1.3f, by - br - 1.3f, (br + 1.3f) * 2, (br + 1.3f) * 2);
+    SolidBrush dot(UpdateDotColor());
+    g.FillEllipse(&dot, bx - br, by - br, br * 2, br * 2);
+}
+
+static void DrawUpdateButton(Graphics& g){
+    if (!(g_setFold & 8)) return;
+    RectF card = GithubCardRect();
+    if (card.Width <= 0.f) return;
+
+    float top = PageClipTop();
+    float bottom = (float)PANEL_H - SET_FOOT_H;
+    PointF cc = UpdateCheckCenter();
+    cc.Y -= (float)g_subScroll;                            // 内容层滚动后，按钮在可视区内的位置
+    const float cr = 10.f;
+    if (cc.Y + cr + 4.f < top || cc.Y - cr - 4.f > bottom) return;
+
+    UpdateBtnState st = UpdateShownState();
+    bool checking = (st == UpdateBtnState::Checking);
+    Color icon, edge;
+    if (st == UpdateBtnState::UpToDate) {
+        icon = edge = UpdateOkColor();
+    } else if (st == UpdateBtnState::Failed) {
+        icon = edge = UpdateFailColor();
+    } else if (st == UpdateBtnState::UpdateAvailable) {
+        icon = edge = g_pal.prog;                          // 与卡片高亮边同源（浅色海蓝 / 深色暖琥珀）
+    } else {
+        icon = g_updateHover ? UpdateGoldBright() : UpdateGold();
+        edge = icon;
+        if (!g_updateHover && !checking)
+            edge = Color(210, icon.GetR(), icon.GetG(), icon.GetB());
+    }
+
+    Color fill = (g_updateHover || checking) ? g_pal.pillHover : g_pal.pill;
+    if (st == UpdateBtnState::UpToDate || st == UpdateBtnState::Failed)
+        fill = MixC(fill, icon, 0.10f);
+
+    GraphicsState gs = g.Save();
+    g.SetClip(RectF(0.f, top, (float)PANEL_W, bottom - top));
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+
+    GraphicsPath circ;
+    circ.AddEllipse(cc.X - cr, cc.Y - cr, cr * 2, cr * 2);
+    SolidBrush fb(fill);
+    g.FillPath(&fb, &circ);
+    Pen ep(edge, checking ? 1.4f : 1.f);
+    g.DrawPath(&ep, &circ);
+
+    switch (st) {
+    case UpdateBtnState::Checking:
+        DrawSpinGlyph(g, cc.X, cc.Y, 5.7f, icon, UpdateSpinAngle());
+        break;
+    case UpdateBtnState::UpToDate:
+        DrawCheckGlyph(g, cc.X, cc.Y, icon);
+        break;
+    case UpdateBtnState::UpdateAvailable:
+        DrawUpGlyph(g, cc.X, cc.Y, icon);
+        DrawUpdateBadge(g, cc.X, cc.Y);
+        break;
+    case UpdateBtnState::Failed:
+        DrawAlertGlyph(g, cc.X, cc.Y, icon);
+        break;
+    case UpdateBtnState::Idle:
+    default:
+        DrawSpinGlyph(g, cc.X, cc.Y, 5.7f, icon, 0.f);
+        break;
+    }
+    g.Restore(gs);
 }
 
 void DrawGithubCard(Graphics& g){
@@ -437,22 +587,6 @@ void DrawGithubCard(Graphics& g){
     cen.SetLineAlignment(StringAlignmentCenter);
     g.DrawString(b, -1, &fb,
                  RectF(markX + 15.f, btn.Y, btn.Width, btn.Height), &cen, &tb);
-
-    // 卡片右下角独立圆环检测按钮（与中央主按钮解耦）：闲置低对比描边、图标用次强调色保证可发现，悬停/检测中/有更新时提亮
-    PointF cc = UpdateCheckCenter();
-    float cr = 10.f;
-    bool checking = g_updateChecking.load();
-    Color circEdge = upd ? edge : g_pal.pillEdge;
-    Color circIcon = upd ? edge : g_pal.sub;
-    if (g_updateHover || checking) { circEdge = g_pal.prog; circIcon = g_pal.prog; }
-    GraphicsPath circ;
-    circ.AddEllipse(cc.X - cr, cc.Y - cr, cr * 2, cr * 2);
-    SolidBrush circFill(g_updateHover ? g_pal.pillHover : g_pal.pill);
-    g.FillPath(&circFill, &circ);
-    Pen circPen(circEdge, checking ? 1.4f : 1.f);
-    g.DrawPath(&circPen, &circ);
-    float rot = checking ? (float)((GetTickCount() / 15) % 360) : 0.f;
-    DrawRefreshIcon(g, cc.X, cc.Y, 6.f, circIcon, rot);
 }
 
 void DrawSubPageCard(Graphics& g, int W, int H){
@@ -757,6 +891,7 @@ void DrawSettingsStatus(Graphics& g, int /*W*/, int H){
     wchar_t vb[32];
     swprintf(vb, 32, L"v%ls", APP_VERSION);
     g.DrawString(vb, -1, &fs, VersionHitRect(H), &rgt, &sb);
+    DrawUpdateButton(g);          // 实时层：旋转/结果态不受内容缓存重建时机影响
 }
 
 // ---- 校准页（单屏偏移）：沿用设置页同一套外边距 / 行高 / 字体层级 ----
