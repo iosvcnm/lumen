@@ -84,7 +84,7 @@ enum {
     TMR_TRAY_RETRY   = 21,  // g_msg 3s：Explorer 未就绪时托盘注册失败的重试
 };
 
-#define APP_VERSION L"1.5.3"
+#define APP_VERSION L"1.5.4"
 
 // —— 检查更新圆环 ——
 // 状态切换与动画参数集中在这里：旋转角速度 × 最小时长 = 视觉上至少转出一段完整弧线，
