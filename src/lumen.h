@@ -82,6 +82,7 @@ enum {
     TMR_UPDATE_WATCH = 19,  // g_msg 12s：手动检测超时兜底
     TMR_STARTUP_SCAN = 20,  // g_msg 2.5s：开机自启后补一次显示器枚举（驱动/桌面就绪前首次扫描可能为空）
     TMR_TRAY_RETRY   = 21,  // g_msg 3s：Explorer 未就绪时托盘注册失败的重试
+    TMR_RAWZONE      = 22,  // g_msg 100ms：光标是否在任务栏区域 → 鼠标 Raw Input 按需装卸
 };
 
 #define APP_VERSION L"1.5.5"
@@ -653,6 +654,7 @@ void TurnOffSelectedScreen();
 bool RefreshHdrFlags(std::vector<Mon>& mons);
 void ApplyNames(std::vector<Mon>& mons);
 void RefreshNamesAsync();
+void RefreshNamesIfNeeded();      // 启动首扫 / 重扫描 / 显示变化后按需取一次名字（别只在开面板时取）
 void RestoreFromScreenOff();
 void Post(int pct);
 void Adjust(int delta);
@@ -777,6 +779,7 @@ RectF MenuItemRect(int i, int H);
 int MenuHit(int x, int y, int H);
 void ApplyMonitorSel(int idx);
 void MatchSavedSelection();
+void SyncValToSelection();        // g_val 跟着选择走：单屏取该屏百分比，全部显示器取平均值
 void DrawMonitorMenu(Graphics& g, int W, int H);
 int HitButton(int x, int y);
 RectF HdrBtnRect();
@@ -826,6 +829,7 @@ LRESULT CALLBACK BadgeInfoProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 bool BadgeBelow(HWND a, HWND b);       // a 是否被 b 压在下面（不是「a 在上」）
 void BadgeInvalidate();
+void BadgeMouseHookSync();           // 让低级鼠标钩子「贴片可见时才存在」
 void BadgeDestroy();
 bool TaskbarRect(RECT* trOut, int* dpiOut, float* visFrac, RECT* monOut);
 bool BadgeCreate();
@@ -845,6 +849,7 @@ void AutoRampTick();
 void StartAutoRamp(int from, int to, int ticks);
 void ApplyAutoBrightness();
 LRESULT OnMsgRawInput(HWND hwnd, LPARAM lp);
+void RawMouseZoneTick();           // 鼠标 Raw Input 按需装卸：只在光标处于任务栏区域时注册
 void OnMsgWlCal(WPARAM wp);
 void OnMsgTimer(HWND hwnd, WPARAM wp);
 void OnMsgUpdate(WPARAM wp, LPARAM lp);

@@ -301,10 +301,24 @@ void BadgeInvalidate(){
     if (g_badgeInfoShown) BadgeInfoRefresh();
 }
 
+// 低级鼠标钩子只在贴片可见期间存在：钩子装着的每一刻，系统里每个鼠标事件（包括移动）都要先切到
+// 本线程跑一遍 MouseLL。贴片隐藏（任务栏自动隐藏）或功能关闭时就卸掉——贴片关闭的用户从此完全不装。
+// 安装失败时由 BadgeMaintain 的慢循环重试。
+void BadgeMouseHookSync(){
+    bool want = g_cfgBadge && g_badgeShown;
+    if (want && !g_mouseLL) {
+        g_mouseLL = SetWindowsHookExW(WH_MOUSE_LL, MouseLL, g_inst, 0);
+    } else if (!want && g_mouseLL) {
+        UnhookWindowsHookEx(g_mouseLL);
+        g_mouseLL = nullptr;
+    }
+}
+
 void BadgeDestroy(){
     if (g_badgeInfo) { DestroyWindow(g_badgeInfo); g_badgeInfo = nullptr; }
     if (g_badge) { DestroyWindow(g_badge); g_badge = nullptr; }
     g_badgeShown = false;
+    BadgeMouseHookSync();
     g_badgeHovered = false;
     g_badgeInfoShown = false;
     g_badgeDrawnPhase = -1;
@@ -364,6 +378,7 @@ void BadgeHideNow(){
     if (g_badge && g_badgeShown) {
         ShowWindow(g_badge, SW_HIDE);
         g_badgeShown = false;
+        BadgeMouseHookSync();
     }
 }
 
@@ -430,6 +445,7 @@ void BadgeMaintain(){
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
     g_badgeShown = true;
+    if (!wasShown) BadgeMouseHookSync();       // 贴片刚露面：装上点击钩子
     g_badgeRect = want;
     g_badgeTaskbarRect = tr;
 
@@ -478,6 +494,7 @@ void BadgeMaintain(){
         if (dark != g_badgeDrawnDark || (day ? 1 : 0) != g_badgeDrawnPhase)
             InvalidateRect(g_badge, nullptr, FALSE);
         if (g_badgeInfoShown) BadgeInfoRefresh();
+        BadgeMouseHookSync();                  // 钩子没装上（上一次失败）就在这里补装
     }
 
     if (g_badgeInfoShown && shell && BadgeBelow(g_badgeInfo, shell))

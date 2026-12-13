@@ -71,23 +71,83 @@ void AddTray(){
 
     // 托盘滚轮走 Raw Input（EarTrumpet 同款）：Win11 不向溢出面板图标转发 WM_MOUSEWHEEL，
     // 但原始输入直达本进程，配合图标矩形命中即可，无需 explorer 参与。幂等注册。
+    // 鼠标设备不在这里注册：INPUTSINK 一挂上，系统里每个鼠标事件（移动也算）都会唤醒本线程，
+    // 而它只服务于托盘图标/贴片上的滚轮——改由 RawMouseZoneTick 按光标位置按需装卸。
     // 同时注册键盘：熄屏状态下按键也能收到，用于唤醒恢复。
     // Consumer Control（0x0C/0x01）：键盘亮度键 0x006F/0x0070，Win11 不写外接屏 DDC，
     // 由 lumen 接管（GitHub issue #2）；其余 consumer 键（音量等）忽略，RIDEV_INPUTSINK 不吞键。
-    RAWINPUTDEVICE rid[3]{};
-    rid[0].usUsagePage = 0x01;          // generic desktop
-    rid[0].usUsage = 0x02;              // mouse
-    rid[0].dwFlags = RIDEV_INPUTSINK;   // 无焦点也接收
+    RAWINPUTDEVICE rid[2]{};
+    rid[0].usUsagePage = 0x01;
+    rid[0].usUsage = 0x06;              // keyboard
+    rid[0].dwFlags = RIDEV_INPUTSINK;   // 无焦点也接收，不吞键，热键不受影响
     rid[0].hwndTarget = g_msg;
-    rid[1].usUsagePage = 0x01;
-    rid[1].usUsage = 0x06;              // keyboard
-    rid[1].dwFlags = RIDEV_INPUTSINK;   // 无焦点也接收，不吞键，热键不受影响
+    rid[1].usUsagePage = 0x0C;
+    rid[1].usUsage = 0x01;              // consumer control
+    rid[1].dwFlags = RIDEV_INPUTSINK;
     rid[1].hwndTarget = g_msg;
-    rid[2].usUsagePage = 0x0C;
-    rid[2].usUsage = 0x01;              // consumer control
-    rid[2].dwFlags = RIDEV_INPUTSINK;
-    rid[2].hwndTarget = g_msg;
-    RegisterRawInputDevices(rid, 3, sizeof(RAWINPUTDEVICE));
+    RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE));
+}
+
+static bool IsWin11OrLater(){
+    static const bool win11 = []{
+        typedef LONG(WINAPI* PFN_RGV)(OSVERSIONINFOW*);
+        auto rgv = (PFN_RGV)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        OSVERSIONINFOW vi{};
+        vi.dwOSVersionInfoSize = sizeof(vi);
+        return rgv && rgv(&vi) == 0 && vi.dwBuildNumber >= 22000;
+    }();
+    return win11;
+}
+
+// 图标是否被提升到任务栏上。Windows 给每个托盘图标记一条 HKCU\Control Panel\NotifyIconSettings\<hash>
+// （按 ExecutablePath + UID 认），IsPromoted==1 表示直接摆在任务栏上；没写或为 0 表示收在折叠区。
+// 只在 Windows 11 及以上有这套语义，结果缓存 2 秒——用户只会在设置里改它。
+static ULONGLONG s_promotedAt = 0;
+static bool s_promotedCache = false;
+
+static bool TrayIconPromoted(){
+    ULONGLONG now = GetTickCount64();
+    if (s_promotedAt && now - s_promotedAt < 2000) return s_promotedCache;
+    s_promotedAt = now ? now : 1;
+    s_promotedCache = false;
+    wchar_t exe[1024]{};
+    DWORD n = GetModuleFileNameW(nullptr, exe, 1024);
+    if (!n || n >= 1024) return false;
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &k) != ERROR_SUCCESS)
+        return false;
+    for (DWORD i = 0;; ++i) {
+        wchar_t name[96]{};
+        DWORD nlen = 96;
+        if (RegEnumKeyExW(k, i, name, &nlen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        HKEY sub = nullptr;
+        if (RegOpenKeyExW(k, name, 0, KEY_QUERY_VALUE, &sub) != ERROR_SUCCESS) continue;
+        wchar_t path[1024]{};
+        DWORD uid = 0, prom = 0, cbPath = sizeof(path), cbUid = sizeof(uid), cbProm = sizeof(prom);
+        bool same =
+            RegGetValueW(sub, nullptr, L"ExecutablePath", RRF_RT_REG_SZ, nullptr, path, &cbPath) == ERROR_SUCCESS &&
+            _wcsicmp(path, exe) == 0 &&
+            RegGetValueW(sub, nullptr, L"UID", RRF_RT_REG_DWORD, nullptr, &uid, &cbUid) == ERROR_SUCCESS &&
+            uid == g_nid.uID;
+        bool promoted = same &&
+            RegGetValueW(sub, nullptr, L"IsPromoted", RRF_RT_REG_DWORD, nullptr, &prom, &cbProm) == ERROR_SUCCESS &&
+            prom == 1;
+        RegCloseKey(sub);
+        if (same) { s_promotedCache = promoted; break; }
+    }
+    RegCloseKey(k);
+    return s_promotedCache;
+}
+
+// 折叠面板（点「^」弹出的那块）打开着时取它的矩形
+static bool OverflowFlyoutRect(RECT* rc){
+    HWND w = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
+    if (!w) w = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+    return w && IsWindowVisible(w) && GetWindowRect(w, rc) ? true : false;
+}
+static bool OverflowFlyoutOpen(){
+    RECT r{};
+    return OverflowFlyoutRect(&r);
 }
 
 bool IconRect(RECT* rc){
@@ -102,18 +162,31 @@ bool IconRect(RECT* rc){
         GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
         GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
     RECT tmp;
-    return IntersectRect(&tmp, rc, &virt) != FALSE;
+    if (!IntersectRect(&tmp, rc, &virt)) return false;
+    // 图标收在折叠区时，上面的接口不报错，而是把「^」按钮的矩形报成图标位置（实测所有被收起的图标
+    // 报的都是同一个矩形），滚轮命中会把「停在 ^ 上」误当成「停在图标上」。折叠面板打开时图标是真的
+    // 在面板里、够得着，所以只在「收起且面板没开」时判为不可达；Win10 没有这套语义，沿用旧判断。
+    return !IsWin11OrLater() || TrayIconPromoted() || OverflowFlyoutOpen();
 }
 
 void RemoveTray(){
     if (g_tray) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray = false; }
 }
 
+// 显示器友好名只在需要时异步取：启动首扫后，以及每次显示变化把 g_namesDone 清掉之后。
+// 以前只有「打开面板」会触发，于是启动后、切分辨率/睡眠唤醒后，贴片读数和 OSD 里的名字一直是
+// 占位名（显示器 1/2）或旧映射，要等用户开一次面板才对得上。
+void RefreshNamesIfNeeded(){
+    if (g_namesDone || g_nm.busy.load()) return;   // busy：已有一轮在取，到了会刷新
+    g_namesDone = true;
+    RefreshNamesAsync();
+}
+
 void ShowPanel(){
     if (!g_hwnd) {
         g_mons = Scan();
         ApplyNames(g_mons);
-        if (!g_namesDone) { g_namesDone = true; RefreshNamesAsync(); }
+        RefreshNamesIfNeeded();
         MatchSavedSelection();
         g_page = g_wantSettings ? 1 : 0;
         g_subScroll = 0;
@@ -665,6 +738,45 @@ LRESULT OnMsgRawInput(HWND /*hwnd*/, LPARAM lp){
     return 0;
 }
 
+// 鼠标 Raw Input 按需注册。INPUTSINK 注册期间系统里每个鼠标事件都会唤醒本线程（移动也算，实测约 17µs/次），
+// 而它只服务于「托盘图标 / 贴片上滚轮」。所以只在光标位于任务栏及其上方一小段时才注册，其余时间卸掉，
+// 由 TMR_RAWZONE 每 100ms 看一次光标。进区后最多 100ms 才生效，刚进区就滚的头一两下可能丢；
+// 判定范围取整条任务栏（远大于图标），正常把鼠标移过去再滚感觉不到。自动隐藏的任务栏收起时
+// 窗口只剩屏幕底边 2px，上方那段余量让「去底边唤出任务栏」的途中就已注册。
+static bool s_rawMouseOn = false;
+
+void RawMouseZoneTick(){
+    bool want = false;
+    if (g_wheelTray || g_cfgBadge) {
+        HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
+        POINT pt{};
+        RECT tr{};
+        if (shell && GetCursorPos(&pt) && GetWindowRect(shell, &tr)) {
+            typedef UINT(WINAPI* PFN)(HWND);
+            static PFN dpiOf = (PFN)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+            UINT dpi = dpiOf ? dpiOf(shell) : 96;
+            if (dpi < 96) dpi = 96;
+            tr.top -= (int)dpi;                     // 任务栏上方 96 逻辑像素的余量
+            want = PtInRect(&tr, pt) != FALSE;
+        }
+        // 折叠面板整体悬在任务栏上方，可能高过这段余量（实测图标比任务栏顶边高 123px）：面板开着时
+        // 光标在面板里也要监听，否则图标收在折叠区的用户点开面板后，滚轮没反应。
+        RECT fr{};
+        if (!want && GetCursorPos(&pt) && OverflowFlyoutRect(&fr)) want = PtInRect(&fr, pt) != FALSE;
+    }
+    if (want == s_rawMouseOn) return;
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01;              // generic desktop
+    rid.usUsage = 0x02;                  // mouse
+    if (want) {
+        rid.dwFlags = RIDEV_INPUTSINK;   // 无焦点也接收
+        rid.hwndTarget = g_msg;
+    } else {
+        rid.dwFlags = RIDEV_REMOVE;      // 此时 hwndTarget 必须为空
+    }
+    if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) s_rawMouseOn = want;   // 失败则下一拍重试
+}
+
 void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
     if (wp == TMR_SCREENOFF) {               // 熄屏后等任意输入再点亮
         if (!g_screenOff) { KillTimer(g_msg, TMR_SCREENOFF); return; }
@@ -712,6 +824,8 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
         g_mons = Scan();
         ApplyNames(g_mons);
         MatchSavedSelection();
+        SyncValToSelection();        // 列表可能变了，g_val 跟着选择重算
+        RefreshNamesIfNeeded();    // 上一轮没取到名字的话在这里补
         OverlayPrune();
         if (g_hdrSwitching) {              // HDR 按钮切换完成：重建基准锚点并解除防连点锁定
             g_hdrSwitching = false;
@@ -729,6 +843,7 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
     if (wp == TMR_IDLE) {
         IdleDimTick();                          // 静止自动降暗巡检（1s 一跳）
     }
+    if (wp == TMR_RAWZONE) RawMouseZoneTick();  // 光标进出任务栏区域 → 鼠标 Raw Input 按需装卸
     if (wp == TMR_HDR_POLL) {
         bool changed = RefreshHdrFlags(g_mons);
         if (AutoGammaSync()) changed = true;   // HDR 开 → 接管软件调光；HDR 关 → 回退 DDC
@@ -776,6 +891,8 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
             g_mons = std::move(fresh);
             ApplyNames(g_mons);
             MatchSavedSelection();
+            SyncValToSelection();
+            RefreshNamesIfNeeded();    // 开机自启：首扫时 WMI 常常还没就绪，这里再试
             OverlayPrune();
             if (wasEmpty) {                        // 首次扫描为空：现在才拿到屏幕，补做恢复
                 RestoreBrightness(true);
@@ -857,6 +974,7 @@ void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
     g_mons = Scan();
     ApplyNames(g_mons);
     MatchSavedSelection();
+    RefreshNamesIfNeeded();       // 显示配置变了，dev 名可能已换主：立刻重取，别等用户开面板
     AutoGammaSync();           // HDR 开/关与自动模式同步（HDR 切换常走这条路径）
     RestoreBrightness(true);   // 强制重放：Scan 在切换窗口内用记忆值，不能靠差值判断跳过
     SetTimer(g_msg, TMR_RESCAN, 3500, nullptr);   // 窗口结束后用真实 DDC 状态修正可控性判定
@@ -911,7 +1029,9 @@ LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
 
     case WM_NAMES:
+        if (wp) g_namesDone = false;      // 没取到（WMI 未就绪等）：留给下一次重扫描/开面板重试
         ApplyNames(g_mons);
+        BadgeInvalidate();                // 贴片读数里的名字立即跟上，不等 500ms 慢循环
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
         return 0;
 
@@ -1138,7 +1258,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     SetTimer(g_msg, TMR_AUTO, 60000, nullptr);
     SetTimer(g_msg, TMR_HDR_POLL, 3000, nullptr);   // HDR 状态轮询
     SetTimer(g_msg, TMR_IDLE, 1000, nullptr);       // 静止自动降暗巡检（1s 一跳）
-    g_mouseLL = SetWindowsHookExW(WH_MOUSE_LL, MouseLL, g_inst, 0);   // 托盘滚轮
+    SetTimer(g_msg, TMR_RAWZONE, 100, nullptr);     // 光标是否在任务栏区域 → 鼠标 Raw Input 按需装卸
+    // 低级鼠标钩子不在这里装：它只在贴片可见期间存在（badge.cpp 的 BadgeMouseHookSync）。
+    // 常驻的话，系统里每个鼠标事件都要先切进本线程跑一遍回调，而贴片默认是关的。
     g_winHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
                                 nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 
@@ -1158,9 +1280,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     g_mons = Scan();
     ApplyNames(g_mons);
+    // 启动就还原上次选中的屏。以前这一步只在开面板/重扫描时才做，于是在那之前一直是「全部显示器」：
+    // 贴片读数、托盘滚轮作用的屏都和用户保存的选择对不上。
+    MatchSavedSelection();
     AutoGammaSync();              // HDR 已开启则立即接管软件调光（模式 2）
-    RestoreBrightness();          // 重启后恢复每台屏的上次亮度
+    RestoreBrightness();          // 重启后恢复每台屏的上次亮度（结尾会按选择重算 g_val）
     ApplyAutoBrightness();
+    RefreshNamesIfNeeded();      // 启动就把友好名取回来；放在亮度恢复之后，不和写入线程抢 WMI
     BadgeApplyEnabled();          // 任务栏数值贴片（可选，默认关；跟任务栏显隐）
 
     // 开机自启：登录瞬间显卡驱动/桌面可能还没就绪，首次枚举可能为空或只拿到一半。

@@ -35,7 +35,11 @@
 
 铁律：所有按屏持久化的键（`Last_`、`SdrAnchor_`、`SdrLast_`、`Off_`）必须用 `m.key`，不能用 `dev` 或下拉框索引。`SelMonitor` 存的也是 key，启动时用 `MatchSavedSelection()` 反查。
 
+内置面板只有一个身份：`key` 恒为 `WMI`、名字恒为「内置显示屏」，不论这一次扫描决定它走 DDC 还是 WMI 写入（`Scan()` 用 `InternalPanelGdi()`——输出接口类型为嵌入式——认出内置面板的 DDC 条目后把 key 归一）。历史上它按 DDC 读不读得到在两种身份之间切换（`MONITOR\…`/「通用外接显示器 N」 ↔ `WMI`/「内置显示屏」），显示变化后的 3 秒切换窗口里又被强制当成 DDC 可用：保存的选择匹配不上、贴片读数变成「全部显示器 (N 台)」，数值还会取到另一份 `Last_`。
+
 `g_mons` / `g_sel` / `g_val` 是唯一真相；面板、OSD、贴片都从这份状态取数，贴片不单独缓存亮度（`BadgeInvalidate()` 跟手刷新）。
+
+显示器友好名是异步到的：`RefreshNamesAsync()` 在后台线程查 WMI `WmiMonitorID`，结果按 `dev` 名缓存（`g_nm.names`），投递 `WM_NAMES` → `ApplyNames()`。触发点由 `RefreshNamesIfNeeded()` 统一管——启动首扫后、开机自启的补扫、每次重扫描、每次显示变化之后都会按需取一次；**不能只在打开面板时取**，否则启动后、切分辨率/睡眠唤醒后，贴片读数和 OSD 里的名字一直是占位名（「显示器 1/2」）或旧映射。取名线程自己初始化 COM；没取到时 `WM_NAMES` 带 `wParam=1` 把 `g_namesDone` 清回去，留给下一次触发重试。
 
 ## 3. 亮度写入管线（核心）
 
@@ -134,7 +138,8 @@ HDR 下 DDC 写入失败且模式为「HDR 自动」（`GammaDim == 2`）时，W
 - 录制结果延迟 220 ms 落盘（`TMR_PEND_HOTKEY`），避开热键回调上下文里直接注册。
 - 托盘滚轮改 **Raw Input**：Win11 不再向托盘回调转发 `WM_MOUSEWHEEL`。
 - 键盘亮度键走 Consumer Usage `0x6F/0x70`（Raw Input，160 ms 防抖），默认关。
-- 低级鼠标钩子常驻仅用于托盘/贴片区域判定；任何临时钩子用完必须卸载。
+- 低级鼠标钩子**只在贴片可见期间存在**（`BadgeMouseHookSync`，随 `g_badgeShown` 装卸），仅用于吞掉贴片区域的点击——钩子装着时系统里每个鼠标事件都要先进本线程，所以不能常驻；任何临时钩子用完必须卸载。
+- **鼠标 Raw Input 按需注册**（`RawMouseZoneTick`，`TMR_RAWZONE` 100ms）：`RIDEV_INPUTSINK` 挂着的时候系统里每个鼠标事件（移动也算，约 17µs/次）都会唤醒界面线程，而它只服务于托盘图标/贴片上的滚轮——所以只在光标处于任务栏及其上方 96 逻辑像素内时注册；点「^」弹出的折叠面板打开时，面板本身的矩形也算在内（面板比任务栏顶边高，不够的话图标收起的用户在面板里滚轮会没反应）。键盘与 Consumer Control 的注册仍在 `AddTray` 常驻。
 
 ## 7. 定时器纪律
 
@@ -147,6 +152,7 @@ HDR 下 DDC 写入失败且模式为「HDR 自动」（`GammaDim == 2`）时，W
 | `TMR_WAKE_REPLAY` | 700 ms | 唤醒/屏保退出后延迟重放 |
 | `TMR_RESCAN` | 3.5 s | 显示变化后补扫，修正可控性 |
 | `TMR_FAST` | 16 ms | 贴片跟随任务栏 |
+| `TMR_RAWZONE` | 100 ms | 光标是否在任务栏区域 → 鼠标 Raw Input 按需装卸 |
 | `TMR_SCROLL_ANIM` | 16 ms | 子页滚动缓动 |
 | `TMR_OSD_AUTOHIDE` | 1.4 s | OSD 自动隐藏 |
 
@@ -209,6 +215,11 @@ HDR 下 DDC 写入失败且模式为「HDR 自动」（`GammaDim == 2`）时，W
 | 多屏恢复只有最后一台生效 | 覆盖式队列被逐台投递 | 合并成一次 `Post` |
 | 贴片在任务栏自动隐藏时抖动 | 位置更新太慢 | `TMR_FAST` 16 ms 跟随 |
 | 点任务栏空白区后贴片被盖住且不恢复 | 置顶判断名实相反（`BadgeAbove` 实际返回「贴片在任务栏下面」），调用点多写了 `!`，任务栏压上来时重抬分支永不触发 | `BadgeBelow` + 条件不取反 + `HWND_TOPMOST`。不要改成「插到任务栏上方那个窗口后面」：任务栏上面紧挨着的通常是它自己的 tooltip，`hWndInsertAfter` 指向它会 `ERROR_ACCESS_DENIED` |
+| 托盘图标收在折叠区时，停在「^」上滚轮也会调亮度 | `Shell_NotifyIconGetRect` 对收起的图标不报错，而是返回「^」按钮的矩形（所有收起的图标同一矩形），命中误判 | `IconRect` 末尾查 `HKCU\Control Panel\NotifyIconSettings\…\IsPromoted`（`TrayIconPromoted`，仅 Win11+），只有提升到任务栏或折叠面板打开时才算命中 |
+| 友好名要等开一次面板才出现（启动后、显示变化后显示的是占位名） | 只在 `ShowPanel()` 里触发异步取名 | 所有扫描路径调 `RefreshNamesIfNeeded()`；`WM_NAMES` 里 `BadgeInvalidate()` |
+| 贴片读数变成「全部显示器 (N 台)」且数值不对，开面板才恢复 | 内置面板在两种身份间切换（DDC 可读 → `MONITOR\…`/「通用外接显示器 N」，不可读 → `WMI`/「内置显示屏」），显示变化后的切换窗口里强制按 DDC 可用，保存的选择匹配不上 | 身份固定：`Scan()` 用 `InternalPanelGdi()` 认出内置面板的 DDC 条目后把 key 归一为 `WMI`；`ApplyNames` 与面板标签按 key 判内置 |
+| 一启动选择就是「全部显示器」，开面板才变回保存的那块屏 | `wWinMain` 首扫后没有调 `MatchSavedSelection()`，`g_sel` 一直是 -1 | 首扫后立刻 `MatchSavedSelection()` + `SyncValToSelection()`；所有重扫描路径同样补上 |
+| 托盘滚轮对着选中的屏滚，数值跳到各屏平均值附近 | `RestoreBrightness()` 结尾一律把 `g_val` 算成所有可控屏的平均值，而托盘滚轮按 `g_val` 加减 | `g_val` 只由 `SyncValToSelection()` 算：选中单屏取该屏值，「全部显示器」才取平均 |
 | 拖面板时 CPU 飙高 | 每帧重采样静态层 | 静态层缓存 + 只在重建时 2× 超采样 |
 | 退出后残留无界面进程 | 清理段卡在 DDC/GDI | 退出 3 s 看门狗 `TerminateProcess` |
 

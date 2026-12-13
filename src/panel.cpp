@@ -381,6 +381,18 @@ void MatchSavedSelection(){
     }
 }
 
+// 当前值跟着选择走：选中单屏就是那块屏的百分比，「全部显示器」才是各可控屏的平均值。
+// 托盘滚轮按 g_val 加减，g_val 若停在平均值上，两台屏亮度不同时对着选中的屏滚一下会跳到平均值附近。
+void SyncValToSelection(){
+    if (g_sel >= 0 && g_sel < (int)g_mons.size()) {
+        g_val = g_mons[g_sel].pct;
+        return;
+    }
+    int sum = 0, n = 0;
+    for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
+    if (n) g_val = sum / n;
+}
+
 void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
     RectF box = MenuBox(H);
 
@@ -428,7 +440,7 @@ void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
         } else {
             const Mon& m = g_mons[i - 1];
             label = m.name;
-            if (m.wmi)            label += tr(S_BUILTIN);
+            if (m.wmi || m.key == L"WMI") label += tr(S_BUILTIN);   // 内置面板身份固定，走 DDC 通路时也标「内置」
             else if (m.primary)   label += tr(S_PRIMARY);
             else                  label += tr(S_EXTERNAL);
             if (m.hdr)            label += tr(S_HDR);
@@ -1063,6 +1075,8 @@ void OnPanelDisplayChange(){
     g_mons = Scan();
     ApplyNames(g_mons);
     MatchSavedSelection();
+    SyncValToSelection();
+    RefreshNamesIfNeeded();       // 显示配置变了：立刻重取友好名，别等用户开面板
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 

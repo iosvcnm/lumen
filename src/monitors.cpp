@@ -382,6 +382,29 @@ void RestoreSdrWhiteAll(){
         if (kv.second.anchorNits > 0) SetSdrWhiteNits(kv.first, kv.second.anchorNits);
 }
 
+// 内置面板对应的 GDI 设备名：按显示配置里输出接口的类型认（DISPLAYPORT_EMBEDDED 11 / UDI_EMBEDDED 13 /
+// LVDS 6 / INTERNAL 0x80000000），与 RefreshHdrFlags 认内置屏是同一条规则。比拿 EDID 硬件 ID 去比对可靠：
+// 外接屏的 EDID 可能和内置面板撞 ID。驱动没标接口类型时返回空，调用方退回硬件 ID 比对。
+static std::wstring InternalPanelGdi(){
+    UINT32 nPath = 0, nMode = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &nPath, &nMode) != ERROR_SUCCESS) return L"";
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(nPath);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nMode);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &nPath, paths.data(), &nMode,
+                           modes.data(), nullptr) != ERROR_SUCCESS) return L"";
+    for (UINT32 i = 0; i < nPath; ++i) {
+        UINT32 tech = (UINT32)paths[i].targetInfo.outputTechnology;
+        if (tech != 11 && tech != 13 && tech != 6 && tech != 0x80000000u) continue;
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+        src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src.header.size = sizeof(src);
+        src.header.adapterId = paths[i].sourceInfo.adapterId;
+        src.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src.header) == ERROR_SUCCESS) return src.viewGdiDeviceName;
+    }
+    return L"";
+}
+
 std::vector<Mon> Scan(){
     std::vector<HMONITOR> hs;
     EnumDisplayMonitors(nullptr, nullptr, MonEnum, (LPARAM)&hs);
@@ -446,15 +469,31 @@ std::vector<Mon> Scan(){
             size_t p2 = s.find(L'\\', p1 + 1);
             return s.substr(p1 + 1, p2 == std::wstring::npos ? std::wstring::npos : p2 - p1 - 1);
         };
-        std::wstring hid = hwid(g_wmi.InstanceName());
+        // 内置面板优先按接口类型认（InternalPanelGdi），驱动没标时才退回按 EDID 硬件 ID 比对
+        std::wstring internalGdi = InternalPanelGdi();
         int dup = -1;
-        if (!hid.empty())
+        if (!internalGdi.empty())
             for (int i = 0; i < (int)out.size(); ++i)
-                if (lstrcmpiW(hwid(out[i].key).c_str(), hid.c_str()) == 0) { dup = i; break; }
-        if (dup >= 0 && out[dup].controllable) {
-            // DDC 通路可用：不追加 WMI 伪条目
+                if (out[i].dev == internalGdi) { dup = i; break; }
+        if (dup < 0) {
+            std::wstring hid = hwid(g_wmi.InstanceName());
+            if (!hid.empty())
+                for (int i = 0; i < (int)out.size(); ++i)
+                    if (lstrcmpiW(hwid(out[i].key).c_str(), hid.c_str()) == 0) { dup = i; break; }
+        }
+        if (dup >= 0) {
+            // 同一块内置面板，这次走 DDC 通路。身份必须固定成 "WMI"：以前它保留 DDC 条目自己的身份
+            // （key=MONITOR\…、名字「通用外接显示器 N」），DDC 读不到时才换成 WMI 伪条目，而显示变化后的
+            // 切换窗口里又会被强制当成 DDC 可用——同一块屏在两种身份之间跳，保存的选择匹配不上（贴片读数
+            // 变成「全部显示器 (N 台)」），记忆亮度/偏移也串到另一份注册表值上。
+            Mon& m = out[dup];
+            m.key = L"WMI";
+            m.off = std::max(-25, std::min(25, RegGet(L"Off_WMI", 0)));
+            if ((g_dispChangeTick && GetTickCount() - g_dispChangeTick < 3000) || GammaActive()) {
+                m.pct = RegGet(L"Last_WMI", 50);
+                if (m.pct < 0 || m.pct > 100) m.pct = 50;
+            }
         } else {
-            if (dup >= 0) out.erase(out.begin() + dup);
             Mon m;
             m.dev = L"WMI";        // 写入走 WmiSetBrightness，不是 GDI 设备名
             m.gdiDev.clear();      // 由 RefreshHdrFlags 反查内置面板的真实 GDI 名
@@ -1113,7 +1152,7 @@ void ApplyNames(std::vector<Mon>& mons){
     }
     int generic = 0;
     for (auto& m : mons) {
-        if (m.wmi) { m.name = tr(S_BUILTINSCR); continue; }
+        if (m.wmi || m.key == L"WMI") { m.name = tr(S_BUILTINSCR); continue; }   // 内置面板身份固定，两种通路同名
         auto it = cache.find(m.dev);
         if (it != cache.end() && !it->second.empty()) {
             m.name = it->second;
@@ -1134,10 +1173,13 @@ void ApplyNames(std::vector<Mon>& mons){
     }
 }
 
+// 异步取显示器友好名。线程自己初始化 COM：它可能抢在写入线程之前第一个用到 WMI，
+// 不初始化的话 CoCreateInstance 直接失败、名字取不回来。取完投递 WM_NAMES，wParam=1 表示没取到。
 void RefreshNamesAsync(){
     if (g_nm.busy.exchange(true)) return;
     if (g_nameTh.joinable()) g_nameTh.join();
     g_nameTh = std::thread([] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         auto v = g_wmi.Names();
         {
             std::lock_guard<std::mutex> lk(g_nm.m);
@@ -1145,7 +1187,8 @@ void RefreshNamesAsync(){
             for (auto& p : v) if (!p.second.empty()) g_nm.names[p.first] = p.second;
         }
         g_nm.busy = false;
-        PostMessageW(g_msg, WM_NAMES, 0, 0);
+        PostMessageW(g_msg, WM_NAMES, v.empty() ? 1 : 0, 0);
+        CoUninitialize();
     });
 }
 
@@ -1321,9 +1364,7 @@ void RestoreBrightness(bool force ){
         jobs.push_back({ m.dev, last });
     }
     if (!jobs.empty()) g_writer.Post(std::move(jobs));
-    int sum = 0, n = 0;
-    for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
-    if (n) g_val = sum / n;
+    SyncValToSelection();         // g_val 跟着选择走；以前这里一律取所有屏的平均值，选中单屏时是错的
 }
 
 void CopyDiagnostics(){

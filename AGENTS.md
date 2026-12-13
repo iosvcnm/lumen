@@ -58,11 +58,13 @@ build.bat
 5. **分层窗口用 ULW + alpha**，不要用 `SetWindowRgn` 做圆角；每帧先清成全透明再叠内容（`PresentPanel`，`src/panel.cpp`）。
 6. **广播转发必须 `SendMessage`**（`src/main.cpp` 的 `RegisterClasses` 内广播转发 lambda）。`WM_SETTINGCHANGE` 是 sync-only，`PostMessage` 返回 1159 且静默失效。
 7. **低级键盘钩子每次录制都重装**（`src/config.cpp` 的 `StartCapture` / `LowLevelKey`），不能复用旧句柄——钩子会被系统静默摘除，旧句柄永不触发。
-8. **每屏持久化一律用 `m.key`**（`Mon::key`，设备接口路径），不要用 `dev`、显示序号或下拉索引；`dev` 只用于写入分流。
+8. **每屏持久化一律用 `m.key`**（`Mon::key`，设备接口路径），不要用 `dev`、显示序号或下拉索引；`dev` 只用于写入分流。内置面板的 `key` 恒为 `WMI`（走 DDC 通路时也是，`Scan` 里按 `InternalPanelGdi` 认出后归一），不要让它随 DDC 可读性变化——否则保存的选择会匹配不上。
 9. **定时器使用 `TMR_*` 枚举 ID**（`src/lumen.h`），新增前先看周期表；按时间逻辑绝不能挂 16 ms 循环。
 10. **`LoadConfig()` 读入即钳制**（`src/config.cpp`）。注册表可能被手改或由旧版本写坏，非法值不能进内存。
 11. **不引入第三方依赖**。保持 C++17 + Win32 + GDI+，静态链接，单 exe。
 12. **HDR 相关分支必须覆盖开/关两态**；不要用 `advancedColorSupported` 判断 HDR，只看 `activeColorMode`（`RefreshHdrFlags`，`src/monitors.cpp`）。
+13. **低级鼠标钩子只在贴片可见期间存在**（`BadgeMouseHookSync`，`src/badge.cpp`，随 `g_badgeShown` 装卸）。钩子装着时系统里每个鼠标事件都要先进 lumen 的界面线程，而贴片默认关闭——不要在启动时无条件 `SetWindowsHookExW(WH_MOUSE_LL, …)`。
+14. **鼠标 Raw Input 只在光标位于任务栏区域时注册**（`RawMouseZoneTick`，`src/main.cpp`，`TMR_RAWZONE` 100ms）。不要在 `AddTray` 里给鼠标设备挂 `RIDEV_INPUTSINK` 常驻——那样系统里每个鼠标事件（含移动）都会唤醒界面线程。
 
 ## 改动后的自查清单
 
