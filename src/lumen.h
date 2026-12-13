@@ -824,7 +824,7 @@ void BadgeInfoShow();
 void BadgeInfoPresent(HWND hwnd);
 LRESULT CALLBACK BadgeInfoProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
-bool BadgeAbove(HWND a, HWND b);
+bool BadgeBelow(HWND a, HWND b);       // a 是否被 b 压在下面（不是「a 在上」）
 void BadgeInvalidate();
 void BadgeDestroy();
 bool TaskbarRect(RECT* trOut, int* dpiOut, float* visFrac, RECT* monOut);

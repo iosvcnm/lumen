@@ -286,7 +286,10 @@ LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-bool BadgeAbove(HWND a, HWND b){
+// a 是否被 b 压在下面。GW_HWNDPREV 取的是 Z 序里「上面一个」，从 a 向上找得到 b 就是 b 在上——
+// 返回的是「a 在下」，不是「a 在上」。v1.4.3~v1.5.4 这里叫 BadgeAbove，调用点按字面多写了一个 `!`，
+// 任务栏压上来时重抬分支恰好永不触发（issue #13）。
+bool BadgeBelow(HWND a, HWND b){
     if (!a || !b) return true;
     for (HWND w = GetWindow(a, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
         if (w == b) return true;
@@ -437,9 +440,11 @@ void BadgeMaintain(){
     else if (tr.left <= mon.left + 2)     g_badgeEdge = 0;
     else                                  g_badgeEdge = 2;
 
-    if (shell && !BadgeAbove(g_badge, shell))     // 任务栏/其他 TOPMOST 升上来后把贴片抬回最上
-        SetWindowPos(g_badge, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    // 任务栏被点一下就会被激活、升到贴片上面：把贴片抬回最上。只能用 HWND_TOPMOST——别想成「插到任务栏
+    // 上方那个窗口后面」：任务栏上面紧挨着的通常是它自己的 tooltip（被任务栏拥有），hWndInsertAfter 指向它
+    // 会返回 ERROR_ACCESS_DENIED，等于没抬。
+    if (shell && BadgeBelow(g_badge, shell))
+        SetWindowPos(g_badge, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
     // 任务栏开始收起时读数立即消失，避免盖在正在下滑的任务栏上
     if (visFrac < 0.9f && g_badgeInfoShown) BadgeInfoHide();
@@ -475,7 +480,7 @@ void BadgeMaintain(){
         if (g_badgeInfoShown) BadgeInfoRefresh();
     }
 
-    if (g_badgeInfoShown && shell && !BadgeAbove(g_badgeInfo, shell))
+    if (g_badgeInfoShown && shell && BadgeBelow(g_badgeInfo, shell))
         SetWindowPos(g_badgeInfo, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
