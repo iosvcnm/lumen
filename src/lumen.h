@@ -85,7 +85,7 @@ enum {
     TMR_RAWZONE      = 22,  // g_msg 100ms：光标是否在任务栏区域 → 鼠标 Raw Input 按需装卸
 };
 
-#define APP_VERSION L"1.5.6"
+#define APP_VERSION L"1.5.7"
 
 // —— 检查更新圆环 ——
 // 状态切换与动画参数集中在这里：旋转角速度 × 最小时长 = 视觉上至少转出一段完整弧线，
