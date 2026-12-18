@@ -405,6 +405,11 @@ static std::wstring InternalPanelGdi(){
     return L"";
 }
 
+// DDC 读一次亮度；mx<=mn 视为读失败。Scan 在失败时会再调一次 ReadBri 重试（见 issue #14）。
+static bool ReadBri(HANDLE h, DWORD* mn, DWORD* cur, DWORD* mx){
+    return GetMonitorBrightness(h, mn, cur, mx) && *mx > *mn;
+}
+
 std::vector<Mon> Scan(){
     std::vector<HMONITOR> hs;
     EnumDisplayMonitors(nullptr, nullptr, MonEnum, (LPARAM)&hs);
@@ -432,7 +437,13 @@ std::vector<Mon> Scan(){
                 ok = true;   // 切换窗口内不做阻塞回读：先按可调处理，TMR_RESCAN 再用真实 DDC 状态修正
                              // （旧逻辑按 Last_ 记忆判定，新装/键变化时会把屏误判为「0 台可控」）
             } else {
-                ok = GetMonitorBrightness(arr.v[i].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn;
+                ok = ReadBri(arr.v[i].hPhysicalMonitor, &mn, &cur, &mx);
+                if (!ok) {
+                    // 偶发读失败：立刻重试一次再下结论（仅失败路径多一次 DDC 往返）。见 issue #14
+                    DWORD mn2 = 0, cur2 = 0, mx2 = 0;
+                    ok = ReadBri(arr.v[i].hPhysicalMonitor, &mn2, &cur2, &mx2);
+                    if (ok) { mn = mn2; cur = cur2; mx = mx2; }
+                }
             }
             Mon m;
             m.dev = mi.szDevice;
@@ -444,13 +455,18 @@ std::vector<Mon> Scan(){
             m.controllable = ok;
             m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
             m.mn = mn; m.mx = mx ? mx : 100;
-            if (!ok) continue;
+            int last = RegGet((L"Last_" + m.key).c_str(), -1);   // -1 = 无记忆
+            bool hasMem = (last >= 0 && last <= 100);
+            m.hasMemory = hasMem;
             if (changeWindow || GammaActive()) {
                 // 软件调光 / 切换窗口：DDC 回读不可靠，百分比用 lumen 自己的记忆（Last_<key>）
-                m.pct = RegGet((L"Last_" + m.key).c_str(), 50);
-                if (m.pct < 0 || m.pct > 100) m.pct = 50;
-            } else {
+                m.pct = hasMem ? last : 50;
+            } else if (ok) {
                 m.pct = (int)((cur - mn) * 100u / (mx - mn));
+            } else {
+                // 读失败：不再丢弃整块屏。有记忆就用记忆值做基准（hasMemory=true → 仍算可调），
+                // 没有记忆则保留屏但标为不可调（pct 仅占位，从不参与写入/取平均）。
+                m.pct = hasMem ? last : 50;
             }
             out.push_back(m);
         }
@@ -489,6 +505,14 @@ std::vector<Mon> Scan(){
             Mon& m = out[dup];
             m.key = L"WMI";
             m.off = std::max(-25, std::min(25, RegGet(L"Off_WMI", 0)));
+            if (!m.controllable) {
+                // DDC 读失败但 WMI 在线：内置面板本身可调，改走 WMI 通路，别当成不可调（否则整块屏被误判）。
+                m.controllable = true;
+                m.wmi = true;
+                m.dev = L"WMI";              // 写入走 WmiSetBrightness
+                m.gdiDev = internalGdi;      // 保留真实 GDI 名供 RefreshHdrFlags / 贴片使用
+                m.pct = std::min(100, wv);   // 用 WMI 读到的真实亮度，而不是占位值
+            }
             if ((g_dispChangeTick && GetTickCount() - g_dispChangeTick < 3000) || GammaActive()) {
                 m.pct = RegGet(L"Last_WMI", 50);
                 if (m.pct < 0 || m.pct > 100) m.pct = 50;
@@ -958,7 +982,7 @@ void TurnOffSelectedScreen(){
         RegPut((L"Last_" + m.key).c_str(), m.pct);
     } else {
         for (auto& m : g_mons) {
-            if (!m.controllable) continue;
+            if (!Adjustable(m)) continue;
             if (m.dev != L"WMI" && g_ddcOff) {
                 g_offDevs.push_back(m.dev);
                 g_offSaved.push_back(snapFor(m));
@@ -1316,15 +1340,18 @@ void RestoreFromScreenOff(){
 void Post(int pct){
     if (g_screenOff) return;   // 熄屏期间禁止写亮度：避免污染 Last_<key> 记忆（恢复走 g_writer.Post 绕过此入口）
     if (g_autoRamp && !g_rampPost) AutoRampStop();   // 过渡期间用户手动调节：立即取消过渡，尊重手动值
+    // 选中单屏但本次读失败又没有记忆值：不写入、也不改 g_val，避免用假基准把屏写飞（issue #14）
+    if (g_sel >= 0 && g_sel < (int)g_mons.size() && !Adjustable(g_mons[g_sel])) return;
     pct = std::max(0, std::min(100, pct));
-    g_val = pct;
     std::vector<std::pair<std::wstring, int>> dp;   // 单屏偏移只在「全部显示器」同步时叠加
     if (g_sel >= 0 && g_sel < (int)g_mons.size()) {
         dp.push_back({ g_mons[g_sel].dev, pct });
     } else {
-        for (auto& m : g_mons) if (m.controllable)
+        for (auto& m : g_mons) if (Adjustable(m))
             dp.push_back({ m.dev, std::max(0, std::min(100, pct + m.off)) });
     }
+    if (dp.empty()) return;   // 没有任何可写目标（屏都读不到且无记忆）：不改 g_val，不落盘
+    g_val = pct;
     for (auto& j : dp)
         for (auto& m : g_mons)
             if (m.dev == j.first) {
@@ -1339,18 +1366,20 @@ void Post(int pct){
 void Adjust(int delta){
     if (g_mons.empty()) g_mons = Scan();
     if (g_sel >= 0 && g_sel < (int)g_mons.size()) {
+        if (!Adjustable(g_mons[g_sel])) return;   // 选中屏无值：跳过，不退回别的屏平均值（避免串屏跳变）
         Post(g_mons[g_sel].pct + delta);
         return;
     }
     int sum = 0, n = 0;
-    for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
-    Post((n ? sum / n : g_val) + delta);
+    for (auto& m : g_mons) if (Adjustable(m)) { sum += m.pct; ++n; }
+    if (!n) return;               // 没有可调屏：不写入
+    Post(sum / n + delta);
 }
 
 void RestoreBrightness(bool force ){
     std::vector<std::pair<std::wstring, int>> jobs;   // 合并成一次投递：Post 是覆盖式，逐台发会丢任务
     for (auto& m : g_mons) {
-        if (!m.controllable) continue;
+        if (!Adjustable(m)) continue;
         int last = RegGet((L"Last_" + m.key).c_str(), -1);
         if (last < 0 || last > 100) continue;
         if (GammaActive() && m.dev != L"WMI") {

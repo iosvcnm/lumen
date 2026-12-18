@@ -195,8 +195,10 @@ void ShowPanel(){
             g_val = g_mons[g_sel].pct;
         } else {
             int sum = 0, n = 0;
-            for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
-            g_val = n ? sum / n : 50;
+            for (auto& m : g_mons) if (Adjustable(m)) { sum += m.pct; ++n; }
+            if (n) g_val = sum / n;
+            else if (!g_mons.empty()) g_val = g_mons[0].pct;   // 读失败但有记忆屏：用它的值，绝不塞 50（issue #14）
+            // 真没屏时才保持上次 g_val，不再用 50 兜底
         }
         g_dpi = 96;
         g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, kPanelClass, L"lumen",

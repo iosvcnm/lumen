@@ -365,7 +365,7 @@ void ApplyMonitorSel(int idx){
     } else {
         g_sel = -1;
         int sum = 0, n = 0;
-        for (auto& mm : g_mons) if (mm.controllable) { sum += mm.pct; ++n; }
+        for (auto& mm : g_mons) if (Adjustable(mm)) { sum += mm.pct; ++n; }
         g_val = n ? sum / n : g_val;
         g_cfgSel = L"ALL";
     }
@@ -389,7 +389,7 @@ void SyncValToSelection(){
         return;
     }
     int sum = 0, n = 0;
-    for (auto& m : g_mons) if (m.controllable) { sum += m.pct; ++n; }
+    for (auto& m : g_mons) if (Adjustable(m)) { sum += m.pct; ++n; }
     if (n) g_val = sum / n;
 }
 
@@ -444,7 +444,7 @@ void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
             else if (m.primary)   label += tr(S_PRIMARY);
             else                  label += tr(S_EXTERNAL);
             if (m.hdr)            label += tr(S_HDR);
-            if (!m.controllable)  label += tr(S_NOADJ);
+            if (!Adjustable(m))   label += tr(S_NOADJ);
         }
 
         // 勾选对号

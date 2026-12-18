@@ -118,6 +118,7 @@ struct Mon {
     std::wstring key;      // 稳定标识：显示器设备接口路径，跨重启不变
     std::wstring name;
     bool controllable = false;
+    bool hasMemory = false;    // 本次 DDC 读失败，但注册表里存在上次亮度记忆（视同可调，用记忆值当基准）
     bool primary = false;
     bool wmi = false;
     bool hdr = false;      // Windows 高级色 HDR 激活（OSD 硬件 HDR 检测不到）
@@ -127,6 +128,10 @@ struct Mon {
     int  off = 0;          // 单屏偏移（-25..25，仅「全部显示器」同步时叠加）
     DWORD mn = 0, mx = 100;
 };
+
+// 「可调」判定：DDC 本次读成功，或虽读失败但历史有记忆值。偶发读失败不该让整块屏从列表里消失，
+// 更不该让 g_val 退回 50 这个假的基准（见 issue #14）。
+inline bool Adjustable(const Mon& m) { return m.controllable || m.hasMemory; }
 
 struct Pal {
     Color bg1, bg2, ring, dotOn, dotOff, knob1, knob2, knobEdge,
