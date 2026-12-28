@@ -86,7 +86,7 @@ enum {
     TMR_AUTOHIDE     = 23,  // 面板：展示冷却期内收到失活，延后重发 WM_AUTOHIDE（避免把快速点外部丢弃）
 };
 
-#define APP_VERSION L"1.6.0"
+#define APP_VERSION L"1.6.1"
 
 // —— 检查更新圆环 ——
 // 状态切换与动画参数集中在这里：旋转角速度 × 最小时长 = 视觉上至少转出一段完整弧线，

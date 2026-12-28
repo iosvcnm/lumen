@@ -16,6 +16,7 @@ static bool    s_done = false;
 static bool    s_confirmed = false;
 static std::wstring  s_cur;         // 预填的当前显示名
 static std::wstring* s_out = nullptr;
+static HHOOK   s_mouseHook = nullptr;   // 仅重命名期间临时挂钩：点编辑框外任意处即提交关闭
 
 static int Px(int v) { return MulDiv(v, g_dpi, 96); }
 static COLORREF ToRef(const Color& c) { return RGB(c.GetR(), c.GetG(), c.GetB()); }
@@ -45,13 +46,30 @@ static void FinishCancel() {
 
 // EDIT 子类化：Enter=提交、Esc=取消、失焦=提交（点编辑框外部即保存）
 static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CONTEXTMENU) return 0;      // 屏蔽 EDIT 的系统右键菜单（剪切/复制/粘贴/全选），保留 Ctrl+C/V/Z/A 快捷键
     if (m == WM_KEYDOWN) {
         if (w == VK_RETURN) { FinishOK(); return 0; }
         if (w == VK_ESCAPE) { FinishCancel(); return 0; }
     } else if (m == WM_KILLFOCUS) {
-        FinishOK();                           // 失焦自动提交（s_done 已在 FinishOK 内防重入）
+        // 只有焦点真正跑到本弹窗以外（点到别处）才提交；激活过程中焦点在本弹窗内部转移不提交。
+        HWND nf = (HWND)w;
+        if (nf != s_dlg && !(s_dlg && IsChild(s_dlg, nf))) FinishOK();
     }
     return CallWindowProcW(s_editOld, h, m, w, l);
+}
+
+// 低层鼠标钩子：重命名期间只要在编辑框矩形外按下鼠标（面板其它地方 / 桌面 / 其它程序）就提交关闭。
+// 用钩子而不是依赖失焦，是因为 owner 被禁用时点击面板不会触发焦点变化，编辑框会一直开着。
+static LRESULT CALLBACK RenameMouseHook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
+        MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
+        RECT r{};
+        bool inside = false;
+        if (s_dlg && GetWindowRect(s_dlg, &r))
+            inside = (ms->pt.x >= r.left && ms->pt.x < r.right && ms->pt.y >= r.top && ms->pt.y < r.bottom);
+        if (!inside) FinishOK();
+    }
+    return CallNextHookEx(s_mouseHook, code, wp, lp);
 }
 
 static void PaintDlg(HWND hwnd) {
@@ -142,10 +160,13 @@ bool ShowRenameDialog(HWND owner, const RECT& rowScreen, const std::wstring& ori
                             GetModuleHandleW(nullptr), nullptr);
     if (!s_dlg) { s_out = nullptr; return false; }
 
+    // 禁用 owner：保证编辑框稳定持有焦点，避免弹出瞬间主面板抢回激活导致编辑框立即失焦关闭。
+    // （点编辑框以外的「其它程序/桌面」仍会通过下面的 WM_ACTIVATE 自动提交关闭。）
     if (owner) EnableWindow(owner, FALSE);
     ShowWindow(s_dlg, SW_SHOW);
-    SetForegroundWindow(s_dlg);
+    SetForegroundWindow(s_dlg);          // 注意：不能用 ForceForeground——它会对顶层窗 SetFocus，把焦点从 EDIT 抢走
     if (s_edit) SetFocus(s_edit);
+    s_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, RenameMouseHook, GetModuleHandleW(nullptr), 0);
 
     MSG m;
     while (!s_done && GetMessageW(&m, nullptr, 0, 0)) {
@@ -153,6 +174,7 @@ bool ShowRenameDialog(HWND owner, const RECT& rowScreen, const std::wstring& ori
         DispatchMessageW(&m);
     }
 
+    if (s_mouseHook) { UnhookWindowsHookEx(s_mouseHook); s_mouseHook = nullptr; }
     // 先恢复 owner（否则焦点会跳到别的窗口），再销毁编辑框
     if (owner) EnableWindow(owner, TRUE);
     if (s_dlg) { DestroyWindow(s_dlg); s_dlg = nullptr; }

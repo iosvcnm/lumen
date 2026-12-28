@@ -629,7 +629,8 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG, LONG, DWORD
     }
     DWORD now = GetTickCount();
     if (!g_hwnd || !IsWindowVisible(g_hwnd)) return;
-    if (g_menuOpen || g_dragging || g_renaming) return;
+    if (g_dragging || g_renaming) return;   // 拖动中 / 重命名流程中不隐藏（含右键菜单与内联编辑框）
+    // 注：下拉菜单展开时不再拦截——点到「软件面板以外」的其它程序/桌面时，面板应一并关闭
     // 刚打开面板的前台切换抖动：不能直接丢弃，否则「快速点其它地方」后不会隐藏；冷却期内到点复查
     DWORD age = now - g_panelBorn;
     if (age < 600) { SetTimer(g_hwnd, TMR_AUTOHIDE, 600 - age, nullptr); return; }

@@ -667,6 +667,26 @@ void DrawSettingsContent(Graphics& g, int /*W*/, int /*H*/){
         DrawChevron(g, SET_R - 9.f, g_setLay.hdrY[gi] + SET_HH * 0.5f, (g_setFold & (1 << gi)) != 0, g_pal.sub);
     }
 
+    // 折叠分组之间的 1px 通栏极细水平分割线：仅在相邻组间绘制（首个组上方不画、末组底不画）。
+    // 关抗锯齿 + 对齐整数像素边界 + 1 物理像素线宽，保证锐利不发虚；颜色随主题自适应。
+    {
+        SmoothingMode oldSm = g.GetSmoothingMode();
+        g.SetSmoothingMode(SmoothingModeNone);
+        float kk = g_dpi / 96.0f * UI_SCALE;                 // 内容层逻辑→设备缩放（与 PresentPanel 一致）
+        Color lc = g_dark ? Color(80, 255, 255, 255) : Color(255, 198, 208, 220);
+        float heads[5];
+        for (int gi = 0; gi < 5; ++gi) heads[gi] = g_setLay.hdrY[gi];
+        std::sort(heads, heads + 5);
+        for (int i = 1; i < 5; ++i) {                       // i=0 是首组，上方不画
+            float yTopL = heads[i] - 6.f / UI_SCALE;         // 该组标题的可视顶边（与悬停高亮上缘对齐）
+            int yDev = (int)lroundf(yTopL * kk);
+            float yL = (yDev + 0.5f) / kk;                  // 半像素中心 → 1px 实心行
+            Pen p(lc, 1.0f / kk);                           // 1 物理像素
+            g.DrawLine(&p, PointF(SET_M, yL), PointF(SET_R, yL));
+        }
+        g.SetSmoothingMode(oldSm);
+    }
+
     wchar_t buf[32];
     if (g_setFold & 1) {   // 通用：开机自启 / 语言 / 字体大小 / 任务栏数值贴片
         label(tr(S_AUTOSTART), SET_L, SetRowY(0), SET_ROW_H, SET_R - 44.f - 12.f, tb);

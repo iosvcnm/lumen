@@ -1145,6 +1145,12 @@ LRESULT OnPanelRButtonUp(HWND hwnd, LPARAM lp){
         BadgeInvalidate();
         TouchPageCache();
     }
+    // 若这一次是以「点到软件面板以外」结束的（前台已不是面板），连同下拉菜单一起收起面板
+    if (g_hwnd && GetForegroundWindow() != hwnd) {
+        g_menuOpen = false;
+        g_menuHover = -1;
+        PostMessage(hwnd, WM_AUTOHIDE, 0, 0);
+    }
     return 0;
 }
 
