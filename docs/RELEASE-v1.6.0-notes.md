@@ -27,5 +27,5 @@ lumen 是一个轻量、克制的 Windows 多显示器亮度调节工具：托�
 ## SHA-256
 
 ```
-caed4ff4ca51501ab60eebdb2b5bbb306a17bbe9c8df380b89082c1986079c41  lumen.exe
+895293e6c5af7fcb7967a96f3127df2581c02ef833fc9c6c52465b5c22830af9  lumen.exe
 ```
