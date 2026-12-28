@@ -898,7 +898,7 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
     if (g_mons.empty()) {
         full = tr(S_NOCTRL);
     } else if (g_sel >= 0 && g_sel < (int)g_mons.size()) {
-        full = g_mons[g_sel].name;
+        full = DisplayName(g_mons[g_sel]);
     } else {
         wchar_t b[64];
         swprintf(b, 64, tr(S_ALLMONFMT), (int)g_mons.size());

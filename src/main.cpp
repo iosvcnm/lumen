@@ -191,14 +191,13 @@ void ShowPanel(){
         g_page = g_wantSettings ? 1 : 0;
         g_subScroll = 0;
         g_wantSettings = false;
-        if (g_sel >= 0) {
-            g_val = g_mons[g_sel].pct;
+        if (g_sel >= 0 && g_sel < (int)g_mons.size()) {
+            if (Adjustable(g_mons[g_sel])) g_val = g_mons[g_sel].pct;
+            // 否则保持上次 g_val：不要掉进下面去算别的屏平均值（会串屏）
         } else {
             int sum = 0, n = 0;
             for (auto& m : g_mons) if (Adjustable(m)) { sum += m.pct; ++n; }
-            if (n) g_val = sum / n;
-            else if (!g_mons.empty()) g_val = g_mons[0].pct;   // 读失败但有记忆屏：用它的值，绝不塞 50（issue #14）
-            // 真没屏时才保持上次 g_val，不再用 50 兜底
+            if (n) g_val = sum / n;   // 无任何可用值时保持上次 g_val，不再塞 50（issue #14）
         }
         g_dpi = 96;
         g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, kPanelClass, L"lumen",
@@ -623,13 +622,18 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG, LONG, DWORD
         GetClassNameW(hwnd, cls, 96);
         if (!wcscmp(cls, kPanelClass) || !wcscmp(cls, kOsdClass)) return;
         if (!wcscmp(cls, L"#32768")) return;                                  // 系统菜单
+        if (!wcscmp(cls, L"LumenCtxMenu") || !wcscmp(cls, L"LumenRename")) return;   // 自绘右键菜单 / 内联编辑框
         if (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"TrayNotifyWnd") ||
             !wcscmp(cls, L"NotifyIconOverflowWindow") ||
             !wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland")) return;    // 任务栏/托盘
     }
     DWORD now = GetTickCount();
-    if (g_hwnd && IsWindowVisible(g_hwnd) && now - g_panelBorn > 600 && !g_menuOpen && !g_dragging)
-        HidePanel();
+    if (!g_hwnd || !IsWindowVisible(g_hwnd)) return;
+    if (g_menuOpen || g_dragging || g_renaming) return;
+    // 刚打开面板的前台切换抖动：不能直接丢弃，否则「快速点其它地方」后不会隐藏；冷却期内到点复查
+    DWORD age = now - g_panelBorn;
+    if (age < 600) { SetTimer(g_hwnd, TMR_AUTOHIDE, 600 - age, nullptr); return; }
+    HidePanel();
 }
 
 void RampPost(int pct){

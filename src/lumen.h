@@ -83,9 +83,10 @@ enum {
     TMR_STARTUP_SCAN = 20,  // g_msg 2.5s：开机自启后补一次显示器枚举（驱动/桌面就绪前首次扫描可能为空）
     TMR_TRAY_RETRY   = 21,  // g_msg 3s：Explorer 未就绪时托盘注册失败的重试
     TMR_RAWZONE      = 22,  // g_msg 100ms：光标是否在任务栏区域 → 鼠标 Raw Input 按需装卸
+    TMR_AUTOHIDE     = 23,  // 面板：展示冷却期内收到失活，延后重发 WM_AUTOHIDE（避免把快速点外部丢弃）
 };
 
-#define APP_VERSION L"1.5.7"
+#define APP_VERSION L"1.6.0"
 
 // —— 检查更新圆环 ——
 // 状态切换与动画参数集中在这里：旋转角速度 × 最小时长 = 视觉上至少转出一段完整弧线，
@@ -116,7 +117,8 @@ struct Mon {
     std::wstring dev;      // 写入分流用的设备名：DDC 屏为 \\.\DISPLAYn，内置屏为伪名 WMI
     std::wstring gdiDev;   // 真实 GDI 设备名；WMI 条目由 RefreshHdrFlags 反查内置面板路径
     std::wstring key;      // 稳定标识：显示器设备接口路径，跨重启不变
-    std::wstring name;
+    std::wstring name;     // 原始/回退名称：EDID 友好名，或「通用外接显示器 N」/「内置显示屏」，含去重后缀
+    std::wstring customName;   // 用户自定义名称（Name_<key>）；非空时优先于 name 显示，绝不覆盖 name
     bool controllable = false;
     bool hasMemory = false;    // 本次 DDC 读失败，但注册表里存在上次亮度记忆（视同可调，用记忆值当基准）
     bool primary = false;
@@ -132,6 +134,25 @@ struct Mon {
 // 「可调」判定：DDC 本次读成功，或虽读失败但历史有记忆值。偶发读失败不该让整块屏从列表里消失，
 // 更不该让 g_val 退回 50 这个假的基准（见 issue #14）。
 inline bool Adjustable(const Mon& m) { return m.controllable || m.hasMemory; }
+
+// 统一的「最终显示名」：自定义名（非空）> 原始 EDID 名 / 通用回退名。所有展示点都走它，避免前后不一致。
+inline const std::wstring& DisplayName(const Mon& m) { return m.customName.empty() ? m.name : m.customName; }
+
+// 自定义名长度上限（UTF-16 单元）。写入/读取都裁剪到此长度，保护面板布局。
+inline constexpr int kNameMax = 48;
+// 去首尾空白并截断到 kNameMax；截断后若末位落在高代理区（0xD800..0xDBFF），退一格避免留下半个代理对。
+inline std::wstring TrimName(const std::wstring& in) {
+    size_t b = 0, e = in.size();
+    auto ws = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+    while (b < e && ws(in[b])) ++b;
+    while (e > b && ws(in[e - 1])) --e;
+    std::wstring t = in.substr(b, e - b);
+    if ((int)t.size() > kNameMax) {
+        t.resize(kNameMax);
+        if (!t.empty() && t.back() >= 0xD800 && t.back() <= 0xDBFF) t.pop_back();
+    }
+    return t;
+}
 
 struct Pal {
     Color bg1, bg2, ring, dotOn, dotOff, knob1, knob2, knobEdge,
@@ -187,6 +208,7 @@ extern DWORD g_panelBorn;
 extern bool g_dragging;
 extern bool g_menuOpen;
 extern int g_menuHover;
+extern bool g_renaming;   // 重命名流程进行中（右键菜单 / 内联编辑框）：抑制面板自动隐藏
 extern HANDLE g_icon;
 extern std::vector<Mon> g_mons;
 extern int g_sel;
@@ -507,7 +529,12 @@ static const int BADGE_HL = 30;
     X(S_STAT_SDR, L"SDR 背光调光 · 点击切换显示器", L"SDR backlight · click to switch monitor") \
     X(S_STAT_MIXED, L"多屏同步调光 · 含 HDR 屏", L"Multi-monitor sync · with HDR") \
     X(S_STAT_MIXED_NO, L"多屏同步调光", L"Multi-monitor sync") \
-    X(S_STAT_CALIB, L"正在校准 HDR 基准…", L"Calibrating HDR base…")
+    X(S_STAT_CALIB, L"正在校准 HDR 基准…", L"Calibrating HDR base…") \
+    X(S_RENAME, L"重命名…", L"Rename…") \
+    X(S_RENAME_TITLE, L"重命名显示器", L"Rename monitor") \
+    X(S_RESTOREDEF, L"恢复默认", L"Restore default") \
+    X(S_BTN_OK, L"确定", L"OK") \
+    X(S_RESTORENAME, L"恢复默认名称", L"Restore default name")
 
 enum {
 #define LUMEN_STR_ID(id, cn, en) id,
@@ -606,6 +633,7 @@ int RegGet(const wchar_t* name, int def);
 void RegPut(const wchar_t* name, int val);
 std::wstring RegGetStr(const wchar_t* name, const wchar_t* def);
 void RegPutStr(const wchar_t* name, const std::wstring& val);
+void RegDelStr(const wchar_t* name);   // 删除一个字符串值（不存在时静默）
 void LoadConfig();
 std::wstring KeyName(UINT vk);
 std::wstring ModName(UINT m);
@@ -820,6 +848,14 @@ void DoGammaToggle();
 void ShowMenu();
 bool TaskbarIsDark();
 std::wstring BadgeMonitorName();
+// 内联重命名编辑框：rowScreen = 下拉列表对应行在屏幕坐标下的矩形，窗口精确贴合该行原地编辑。
+// 返回 true=确认（Enter 或失焦提交）；outResult 为空表示恢复默认。
+// 不在编辑框内落盘（避免模态循环期间容器重分配导致引用悬空），由调用方按 key 读写注册表。
+bool ShowRenameDialog(HWND owner, const RECT& rowScreen, const std::wstring& origName,
+                      const std::wstring& curDisplay, std::wstring& outResult);
+// 下拉行右键的自绘圆角浮层菜单：返回 1=重命名 2=恢复默认 0=取消。
+// hasCustom=当前显示器是否有自定义名（决定「恢复默认名称」是否可用）。
+int ShowMonitorContextMenu(HWND owner, POINT screenPt, bool hasCustom);
 int BadgeValue();
 Color BadgeAccent();
 Color BadgeTextColor();

@@ -12,7 +12,7 @@ bool TaskbarIsDark(){
 
 std::wstring BadgeMonitorName(){
     if (g_mons.empty()) return tr(S_NOCTRL);
-    if (g_sel >= 0 && g_sel < (int)g_mons.size()) return g_mons[g_sel].name;
+    if (g_sel >= 0 && g_sel < (int)g_mons.size()) return DisplayName(g_mons[g_sel]);
     wchar_t b[64];
     swprintf(b, 64, tr(S_ALLMONFMT), (int)g_mons.size());
     return b;

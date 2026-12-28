@@ -1,6 +1,9 @@
 // lumen panel — 主面板：窗口基础/命中/呈现/消息处理
 #include "lumen.h"
 
+// g_renaming（重命名流程进行中）现为全局变量，定义在 globals.cpp：
+// 除本文件的 WM_ACTIVATE/WM_AUTOHIDE 外，main.cpp 的前台切换钩子 WinEventProc 也要据此抑制隐藏。
+
 void BindRound(HWND h, int w, int hgt, int rad, float k ){
     int r = (int)(Scale(rad) * k);
     HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, hgt + 1, r, r);
@@ -360,7 +363,7 @@ static int MenuHdrStepNits(){
 void ApplyMonitorSel(int idx){
     if (idx >= 0 && idx < (int)g_mons.size()) {
         g_sel = idx;
-        g_val = g_mons[idx].pct;
+        if (Adjustable(g_mons[idx])) g_val = g_mons[idx].pct;   // 不可调/无记忆：保持上次 g_val，不取占位值
         g_cfgSel = g_mons[idx].key;
     } else {
         g_sel = -1;
@@ -385,7 +388,7 @@ void MatchSavedSelection(){
 // 托盘滚轮按 g_val 加减，g_val 若停在平均值上，两台屏亮度不同时对着选中的屏滚一下会跳到平均值附近。
 void SyncValToSelection(){
     if (g_sel >= 0 && g_sel < (int)g_mons.size()) {
-        g_val = g_mons[g_sel].pct;
+        if (Adjustable(g_mons[g_sel])) g_val = g_mons[g_sel].pct;   // 不可调/无记忆：保持上次 g_val
         return;
     }
     int sum = 0, n = 0;
@@ -439,8 +442,11 @@ void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
             label = b;
         } else {
             const Mon& m = g_mons[i - 1];
-            label = m.name;
-            if (m.wmi || m.key == L"WMI") label += tr(S_BUILTIN);   // 内置面板身份固定，走 DDC 通路时也标「内置」
+            bool builtin = (m.wmi || m.key == L"WMI");
+            label = DisplayName(m);
+            if (label.empty()) label = builtin ? tr(S_BUILTINSCR) : L"—";   // 防御：名称缺失也不要只剩后缀
+            // 内置面板默认名已是「内置显示屏」，不再重复追加「(内置)」；仅当是自定义/其它名时才标注内置身份
+            if (builtin) { if (label != tr(S_BUILTINSCR)) label += tr(S_BUILTIN); }
             else if (m.primary)   label += tr(S_PRIMARY);
             else                  label += tr(S_EXTERNAL);
             if (m.hdr)            label += tr(S_HDR);
@@ -1034,6 +1040,10 @@ LRESULT OnPanelKeyDown(HWND hwnd, WPARAM wp){
 }
 
 void OnPanelTimer(HWND hwnd, WPARAM wp){
+    if (wp == TMR_AUTOHIDE) {
+        KillTimer(hwnd, TMR_AUTOHIDE);
+        PostMessage(hwnd, WM_AUTOHIDE, 0, 0);   // 冷却期结束后复查是否应隐藏
+    }
     if (wp == TMR_HK_MSG) { KillTimer(hwnd, TMR_HK_MSG); g_hkMsg = 0; InvalidateRect(hwnd, nullptr, FALSE); }
     if (wp == TMR_PEND_HOTKEY && g_pendSlot) {
         KillTimer(hwnd, TMR_PEND_HOTKEY);
@@ -1080,6 +1090,64 @@ void OnPanelDisplayChange(){
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
+// 下拉列表项右键：弹出自绘圆角浮层菜单（重命名… / 恢复默认名称）。仅在列表展开且命中某台显示器行时响应。
+LRESULT OnPanelRButtonUp(HWND hwnd, LPARAM lp){
+    if (!g_menuOpen) return 0;
+    float s = g_dpi / 96.0f * UI_SCALE;
+    int x = (int)(GET_X_LPARAM(lp) / s), y = (int)(GET_Y_LPARAM(lp) / s);
+    int hit = MenuHit(x, y, PANEL_H);
+    if (hit < 1) return 0;                       // 0 是「全部显示器」，非具体显示器
+    int idx = hit - 1;
+    if (idx < 0 || idx >= (int)g_mons.size()) return 0;
+
+    // 下拉行在屏幕坐标下的矩形：原地内联编辑框精确贴合该行（行 i = 显示器 idx+1，行 0 是「全部显示器」）
+    RectF rowL = MenuItemRect(idx + 1, PANEL_H);
+    POINT tl{ 0, 0 };
+    ClientToScreen(hwnd, &tl);
+    RECT rowRc;
+    rowRc.left   = tl.x + (LONG)(rowL.X * s);
+    rowRc.top    = tl.y + (LONG)(rowL.Y * s);
+    rowRc.right  = tl.x + (LONG)((rowL.X + rowL.Width) * s);
+    rowRc.bottom = tl.y + (LONG)((rowL.Y + rowL.Height) * s);
+
+    // 弹菜单/弹编辑器之前就拷贝 key/原名/当前名：模态循环里可能触发重扫替换 g_mons 容器，事后按 key 重查
+    std::wstring key  = g_mons[idx].key;
+    std::wstring orig = g_mons[idx].name;            // 原始 EDID / 回退名（不含自定义）
+    std::wstring cur  = DisplayName(g_mons[idx]);    // 预填当前显示名
+    bool hasCustom = !g_mons[idx].customName.empty();
+
+    // 弹菜单之前就置位，覆盖「菜单弹出/失活」这一瞬，结束后再清零
+    g_renaming = true;
+    POINT pt;
+    GetCursorPos(&pt);
+    // 自绘圆角浮层菜单（替代原生 TrackPopupMenu），配色/圆角对齐下拉卡片
+    int cmd = ShowMonitorContextMenu(hwnd, pt, hasCustom);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+
+    if (cmd == 2) {
+        // 恢复默认名称：直接删除 Name_<key> 并刷新
+        RegDelStr((L"Name_" + key).c_str());
+        for (auto& mm : g_mons) if (mm.key == key) mm.customName.clear();
+    } else if (cmd == 1) {
+        std::wstring res;
+        if (ShowRenameDialog(hwnd, rowRc, orig, cur, res)) {
+            std::wstring t = TrimName(res);
+            bool reset = t.empty() || t == orig;         // 清空或等于原名 → 恢复默认
+            if (reset) RegDelStr((L"Name_" + key).c_str());
+            else       RegPutStr((L"Name_" + key).c_str(), t);
+            for (auto& mm : g_mons)
+                if (mm.key == key) mm.customName = reset ? L"" : t;
+        }
+    }
+    g_renaming = false;
+    if (g_hwnd) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+        BadgeInvalidate();
+        TouchPageCache();
+    }
+    return 0;
+}
+
 LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     switch (msg) {
     case WM_CREATE: {
@@ -1095,15 +1163,19 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
 
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE && !g_dragging && !g_menuOpen && !g_capSlot && !g_hdrSwitching)
+        if (LOWORD(wp) == WA_INACTIVE && !g_dragging && !g_menuOpen && !g_capSlot && !g_hdrSwitching && !g_renaming)
             PostMessage(hwnd, WM_AUTOHIDE, 0, 0);
         return 0;
 
-    case WM_AUTOHIDE:
-        if (GetTickCount() - g_panelBorn < 600) return 0;
-        if (!g_dragging && !g_menuOpen && !g_capSlot && !g_hdrSwitching && GetForegroundWindow() != hwnd)
+    case WM_AUTOHIDE: {
+        // 刚打开面板的 600ms 冷却期内会收到「激活抖动」产生的失活，先别立刻隐藏；但也不能把
+        // 这次失活丢掉——否则用户快速点其它地方后，面板会一直不隐藏。冷却期内改为到点再复查一次。
+        DWORD age = GetTickCount() - g_panelBorn;
+        if (age < 600) { SetTimer(hwnd, TMR_AUTOHIDE, 600 - age, nullptr); return 0; }
+        if (!g_dragging && !g_menuOpen && !g_capSlot && !g_hdrSwitching && !g_renaming && GetForegroundWindow() != hwnd)
             HidePanel();
         return 0;
+    }
 
     case WM_MOUSEMOVE:
         return OnPanelMouseMove(hwnd, lp);
@@ -1114,6 +1186,9 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
 
     case WM_LBUTTONDOWN:
         return OnPanelLButtonDown(hwnd, lp);
+
+    case WM_RBUTTONUP:
+        return OnPanelRButtonUp(hwnd, lp);
 
     case WM_LBUTTONUP:
         if (g_hdrWlDrag) {                   // HDR 内容亮度：松手提交（finalValue=TRUE）

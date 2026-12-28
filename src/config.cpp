@@ -44,6 +44,14 @@ void RegPutStr(const wchar_t* name, const std::wstring& val){
     RegCloseKey(k);
 }
 
+void RegDelStr(const wchar_t* name){
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCfgKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return;
+    RegDeleteValueW(k, name);   // 不存在时返回 ERROR_FILE_NOT_FOUND，忽略即可
+    RegCloseKey(k);
+}
+
 void LoadConfig(){
     g_cfgAuto  = RegGet(L"AutoBrightness", 0);
     g_cfgDelay = std::max(10, std::min(200, RegGet(L"DdcDelay", 25)));

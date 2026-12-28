@@ -171,11 +171,11 @@ HDR 下 DDC 写入失败且模式为「HDR 自动」（`GammaDim == 2`）时，W
 
 ## 9. 配置与持久化
 
-全部在 `HKCU\Software\lumen`，读写只经 `RegGet/RegPut/RegGetStr/RegPutStr`。`LoadConfig()` 读入即钳制范围——注册表可能被手改或被旧版本写坏，不能让非法值进内存。
+全部在 `HKCU\Software\lumen`，读写只经 `RegGet/RegPut/RegGetStr/RegPutStr`（删除字符串值用 `RegDelStr`）。`LoadConfig()` 读入即钳制范围——注册表可能被手改或被旧版本写坏，不能让非法值进内存。
 
 | 类别 | 键 |
 | --- | --- |
-| 每屏状态 | `Last_<key>`、`SdrAnchor_<key>`、`SdrLast_<key>`、`Off_<key>` |
+| 每屏状态 | `Last_<key>`、`SdrAnchor_<key>`、`SdrLast_<key>`、`Off_<key>`、`Name_<key>`（自定义显示名，REG_SZ，空则删除即恢复默认） |
 | 调光 | `GammaDim`（0 关 / 1 始终 / 2 HDR 自动，默认 2）、`DdcDelay`、`Step`、`DdcScreenOff` |
 | 定时/降暗 | `AutoBrightness`、`AutoStartH`、`AutoEndH`、`DayPct`、`NightPct`、`IdleDim`、`IdleDimMin`、`IdleDimPct` |
 | 外观 | `ThemeMode`、`LangPref`、`FontPct`、`SetFold` |

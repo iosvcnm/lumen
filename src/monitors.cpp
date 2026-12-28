@@ -1176,6 +1176,8 @@ void ApplyNames(std::vector<Mon>& mons){
     }
     int generic = 0;
     for (auto& m : mons) {
+        // 自定义名（Name_<key>）：只读加载、读时裁剪；绝不覆盖 m.name（原始 EDID/回退名照常计算）
+        m.customName = TrimName(RegGetStr((L"Name_" + m.key).c_str(), L""));
         if (m.wmi || m.key == L"WMI") { m.name = tr(S_BUILTINSCR); continue; }   // 内置面板身份固定，两种通路同名
         auto it = cache.find(m.dev);
         if (it != cache.end() && !it->second.empty()) {
@@ -1414,8 +1416,11 @@ void CopyDiagnostics(){
              (int)g_sdrTargets.size(), g_sdrUsed.load() ? 1 : 0);
     t += b;
     for (auto& m : g_mons) {
+        // 有自定义名时同时保留原始 EDID 名，方便用户提 issue 时核对显示器原本上报的型号
+        std::wstring nm = m.customName.empty() ? m.name
+                                               : m.customName + L" (EDID: " + m.name + L")";
         swprintf(b, 320, L"\r\nmonitor: %ls | key=%ls | dev=%ls | gdi=%ls | ctrl=%d pct=%d hdr=%d wl=%lu",
-                 m.name.c_str(), m.key.c_str(), m.dev.c_str(), m.gdiDev.c_str(),
+                 nm.c_str(), m.key.c_str(), m.dev.c_str(), m.gdiDev.c_str(),
                  m.controllable ? 1 : 0, m.pct, m.hdr ? 1 : 0, m.sdrwl);
         t += b;
     }

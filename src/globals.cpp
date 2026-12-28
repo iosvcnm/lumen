@@ -17,6 +17,7 @@ DWORD     g_panelBorn = 0;
 bool      g_dragging = false;
 bool      g_menuOpen = false;
 int       g_menuHover = -1;
+bool      g_renaming = false;   // 重命名流程（右键菜单 + 内联编辑框）进行中：禁止自动隐藏面板
 HANDLE    g_icon = nullptr;
 
 std::vector<Mon> g_mons;

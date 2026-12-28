@@ -896,8 +896,10 @@ void DrawSettingsStatus(Graphics& g, int /*W*/, int H){
 
 // ---- 校准页（单屏偏移）：沿用设置页同一套外边距 / 行高 / 字体层级 ----
 static const float CAL_TOP = SET_VIEW_TOP + 28.f / UI_SCALE;   // 说明行（68）之下 28
+// 行距比设置页略放宽，给行间 1px 分割线留出上下呼吸空间（与右键菜单/下拉列表的分区语言一致）
+static const float CAL_PITCH = SET_ROW + 8.f / UI_SCALE;
 
-float CalRowY(int i){ return CAL_TOP + i * SET_ROW; }
+float CalRowY(int i){ return CAL_TOP + i * CAL_PITCH; }
 
 RectF  CalMinusRect(int i){ return MbHit(MB_MINUS_X, CalRowY(i), SET_ROW_H); }
 
@@ -938,7 +940,7 @@ void DrawCalibContent(Graphics& g, int /*W*/, int /*H*/){
         float y = CalRowY(i);
         RectF mr = CalMinusRect(i), pr = CalPlusRect(i);
         RectF val = ValueRect(VAL_R, y, SET_ROW_H);
-        g.DrawString(g_mons[i].name.c_str(), -1, &fItem, RectF(SET_L, y, val.X - 12.f - SET_L, SET_ROW_H), &lft, &tb);
+        g.DrawString(DisplayName(g_mons[i]).c_str(), -1, &fItem, RectF(SET_L, y, val.X - 12.f - SET_L, SET_ROW_H), &lft, &tb);
 
         MiniAt(g, mr, false);
         MiniAt(g, pr, true);
@@ -949,6 +951,16 @@ void DrawCalibContent(Graphics& g, int /*W*/, int /*H*/){
         else swprintf(vb, 12, L"%d", off);
         SolidBrush& vbr = off ? acc : sb;
         g.DrawString(vb, -1, &fItem, val, &rgt, &vbr);
+    }
+
+    // 行间 1px 柔和水平分割线：与右键菜单 / 下拉列表同一套分区语言，左右按文字/控件对齐留白
+    Color dcol = g_dark ? Color(58, 255, 255, 255) : Color(46, 120, 150, 185);
+    Pen divp(dcol, 1.f);
+    float half = (CAL_PITCH - SET_ROW_H) * 0.5f;
+    g.DrawLine(&divp, PointF(SET_L, CAL_TOP - half), PointF(SET_R, CAL_TOP - half));   // 说明行 / 列表之间
+    for (int i = 1; i < (int)g_mons.size(); ++i) {
+        float dy = CalRowY(i) - half;
+        g.DrawLine(&divp, PointF(SET_L, dy), PointF(SET_R, dy));
     }
 
     GraphicsPath rp;
