@@ -7,6 +7,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// Per-Monitor DPI v2 感知：工具的窗口/坐标换算按物理像素思考（shot 用物理屏坐标、
+// click 的 lp 是面板窗口的客户区物理坐标），不声明感知时系统按 96dpi 虚拟化，
+// 125% 等高分屏下 CopyFromScreen 区域和窗口矩形都会错位。在 wmain 第一行调用。
+static void EnablePMv2() {
+    SetProcessDPIAware();   // 兜底：极老系统无下述 API 时至少保持系统级感知
+    typedef BOOL(WINAPI* PFN_CTX)(HANDLE);
+    auto setctx = (PFN_CTX)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                                                 "SetProcessDpiAwarenessContext");
+    if (setctx) setctx((HANDLE)-4);   // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+}
+
 // PostMessage 假点击（不转移焦点、不碰真实鼠标），面板/设置页任意控件可用
 static void Click(HWND h, int x, int y) {
     LPARAM lp = MAKELPARAM(x, y);

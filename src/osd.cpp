@@ -29,10 +29,10 @@ void OnOsdPaint(HWND hwnd){
     Pen edge(g_pal.border, 1.f);
     g.DrawPath(&edge, &p);
 
-    Font fsub(L"Microsoft YaHei UI", FS(12.f), FontStyleRegular, UnitPixel);
+    Font fsub(UiFont(), FS(12.f), FontStyleRegular, UnitPixel);
     SolidBrush sb(g_pal.osdSub);
     if (g_osdMode[0]) {
-        Font fm(L"Microsoft YaHei UI", FS(20.f), FontStyleBold, UnitPixel);
+        Font fm(UiFont(), FS(20.f), FontStyleBold, UnitPixel);
         SolidBrush tb(g_pal.osdText);
         StringFormat cen;
         cen.SetAlignment(StringAlignmentCenter);

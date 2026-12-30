@@ -188,10 +188,29 @@ HDR 下 DDC 写入失败且模式为「HDR 自动」（`GammaDim == 2`）时，W
 
 ## 10. 后台更新检查
 
-- WinHTTP 请求 GitHub Releases，24 h 冷却；有更新只改「关于」卡片和版本号附近，无更新时界面零变化。
+- WinHTTP 请求 GitHub Releases，24 h 冷却；「关于」组展开后有版本行 + 「检查更新」按钮 + 持久状态行（已是最新 · 上次检查 / 发现新版本 → 前往更新），无更新时界面零变化。结果态持久保留不自动回落。
 - 安全约束：只允许 `api.github.com`，且解析出的地址必须是公网 IP（`HostIsPublic`）。这是为了在代理/劫持环境下不把请求发到陌生地址。
-- 手动触发：点击设置页右下角版本号，绕过冷却。
-- 更新气泡被点击（`NIN_BALLOONUSERCLICK`）才打开 releases 页，不做静默跳转。
+- 手动触发：设置页「关于」组的「检查更新」按钮，绕过冷却；已知有新版时按钮变「前往更新」直接跳转。
+- 启动静默检测发现新版本才弹托盘气泡（同一版本只提醒一次）；气泡被点击（`NIN_BALLOONUSERCLICK`）打开 releases 页，不做静默跳转。
+
+### 10.1 更新线程的两步退出同步（0xC0000409 同族问题的防护）
+
+同步 WinHTTP 无法保证被句柄关闭即时打断（部分内核等待段关闭后仍要等当前调用返回），因此退出不能只靠
+「关句柄 + 短等待」——实测曾观察到 `HttpAbortAll` 后线程仍卡满等待超时（wait ret=0x102=WAIT_TIMEOUT），
+靠 `ExitProcess` 兜底才退出。机制分两步，把「安全还原」与「赛跑防护」解耦：
+
+1. **`OnMsgClose`（早）**：置 `g_exiting = true` → `HttpAbortAll()`：在 `SRWLOCK` 内取走全部在途
+   `HINTERNET`（`HttpTrack` 登记 / `HttpUntrack` 注销，与线程收尾共用锁避免重复 CloseHandle）并
+   `WinHttpCloseHandle`。多数时序下这会立即打断阻塞中的 Send/Receive（实测 8.3s 命中 TLS 握手段时
+   线程即刻以错误返回）。
+2. **`wWinMain` 末尾（晚）**：所有屏幕状态（gamma / SDR 白电平 / 熄屏 / 遮罩）已还原之后，才
+   `WaitForSingleObject(g_updateTh, 2500)`。超时则 `ExitProcess(0)`——此时还原已完成，跳过静态析构
+   不会留下暗屏或残留进程。日志打印返回码与耗时两个独立字段（`wait ret=0x… elapsed=… ms`），
+   避免把 `WAIT_TIMEOUT(0x102=258)` 误读成毫秒数。
+
+线程侧防漏网：`HttpTrack` 在锁内检查 `g_exiting`，已退出则拒绝登记并让调用方立即关闭自己的句柄退出——
+覆盖「`WinHttpOpen` 成功之后、`HttpTrack` 之前被退出路径抢先」的窗口。`Report` 析构/发消息前检查
+`g_exiting` 与 `IsWindow(g_msg)`，退出中不再向可能已销毁的窗口投递。
 
 ## 11. Win32 / 驱动踩坑清单
 

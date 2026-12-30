@@ -3,6 +3,7 @@
 #include <shellapi.h>
 
 int wmain(int argc, wchar_t** argv) {
+    EnablePMv2();
     if (argc < 2) return 2;
     const wchar_t* cmd = argv[1];
     HWND panel = FindWindowW(L"LumenPanelWnd", nullptr);

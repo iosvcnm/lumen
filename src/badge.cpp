@@ -112,8 +112,8 @@ void BadgePresent(HWND hwnd){
 
 void BadgeInfoLayout(int* wl, int* hl){
     // 同一字族/字号：GDI+ 的行居中对齐才能让名称与数值落在同一基线上
-    Font fn(L"Microsoft YaHei UI", 13.f, FontStyleRegular, UnitPixel);
-    Font fv(L"Microsoft YaHei UI", 13.f, FontStyleBold, UnitPixel);
+    Font fn(UiFont(), 13.f, FontStyleRegular, UnitPixel);
+    Font fv(UiFont(), 13.f, FontStyleBold, UnitPixel);
     Bitmap probe(1, 1, PixelFormat32bppPARGB);
     Graphics mg(&probe);
     std::wstring name = BadgeMonitorName();
@@ -210,8 +210,8 @@ void BadgeInfoPresent(HWND hwnd){
     std::wstring name = BadgeMonitorName();
     wchar_t val[16];
     swprintf(val, 16, L"%d%%", BadgeValue());
-    Font fn(L"Microsoft YaHei UI", 13.f, FontStyleRegular, UnitPixel);
-    Font fv(L"Microsoft YaHei UI", 13.f, FontStyleBold, UnitPixel);
+    Font fn(UiFont(), 13.f, FontStyleRegular, UnitPixel);
+    Font fv(UiFont(), 13.f, FontStyleBold, UnitPixel);
     Bitmap probe(1, 1, PixelFormat32bppPARGB);
     Graphics mg(&probe);
     RectF rn{}, rv{};

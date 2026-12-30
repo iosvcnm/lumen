@@ -8,6 +8,7 @@ static void Shot(HWND h, const wchar_t* out) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    EnablePMv2();
     if (argc < 2) return 2;
     HWND h = FindWindowW(L"LumenPanelWnd", nullptr);
     if (!h) { wprintf(L"NOPANEL\n"); return 3; }

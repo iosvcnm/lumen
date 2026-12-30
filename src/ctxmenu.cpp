@@ -111,7 +111,7 @@ void Render() {
     g.DrawPath(&be, &cp);
 
     const wchar_t* labels[2] = { tr(S_RENAME), tr(S_RESTORENAME) };
-    Font f(L"Microsoft YaHei UI", FS(13.f), FontStyleRegular, UnitPixel);
+    Font f(UiFont(), FS(13.f), FontStyleRegular, UnitPixel);
     StringFormat sf;
     sf.SetLineAlignment(StringAlignmentCenter);
     sf.SetFormatFlags(StringFormatFlagsNoWrap);
@@ -216,7 +216,7 @@ int ShowMonitorContextMenu(HWND owner, POINT screenPt, bool hasCustom) {
     {
         Bitmap tmp(1, 1, PixelFormat32bppPARGB);
         Graphics mg(&tmp);
-        Font f(L"Microsoft YaHei UI", FS(13.f), FontStyleRegular, UnitPixel);
+        Font f(UiFont(), FS(13.f), FontStyleRegular, UnitPixel);
         RectF bb;
         mg.MeasureString(tr(S_RENAME), -1, &f, PointF(0, 0), &bb);       w1 = bb.Width;
         mg.MeasureString(tr(S_RESTORENAME), -1, &f, PointF(0, 0), &bb);  w2 = bb.Width;

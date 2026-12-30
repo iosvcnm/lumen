@@ -68,6 +68,12 @@ void LoadConfig(){
     g_hkDownVk  = (UINT)RegGet(L"HotDownVk", VK_NEXT);
     g_hkShowMod = (UINT)RegGet(L"HotShowMod", MOD_CONTROL | MOD_ALT);
     g_hkShowVk  = (UINT)RegGet(L"HotShowVk", 'B');
+    // 热键 Vk 合法域：0（未绑定）或 1..0xFE。0xFF 无对应扫描码、>0xFF 不是有效虚拟键；
+    // 脏值直接回退默认键位，避免 RegisterHotKey 收到垃圾参数。
+    { auto clampVk = [](UINT v, UINT def) { return (v <= 0xFE) ? v : def; };
+      g_hkUpVk   = clampVk(g_hkUpVk,   VK_PRIOR);
+      g_hkDownVk = clampVk(g_hkDownVk, VK_NEXT);
+      g_hkShowVk = clampVk(g_hkShowVk, 'B'); }
     g_cfgSel    = RegGetStr(L"SelMonitor", L"");
     g_gammaDim = (int)RegGet(L"GammaDim", 2);
     if (g_gammaDim < 0 || g_gammaDim > 2) g_gammaDim = 0;

@@ -75,9 +75,7 @@ enum {
     TMR_IDLE         = 12,  // g_msg 1s：静止自动降暗巡检（勿挂 16ms 快循环——v1.5.0 曾把小时当 16ms 计）
     TMR_WAKE_REPLAY  = 13,  // g_msg 700ms：唤醒/屏保退出后延迟重放亮度
     TMR_RESCAN       = 14,  // g_msg 3.5s：显示变化后补一次扫描（切换窗口内不读 DDC，之后拿真实状态）
-    TMR_UPDATESPIN   = 15,  // 面板 16ms：卡片圆环检测按钮旋转动画（检查完成后自动停止）
-    TMR_UPDATE_ANIM  = 16,  // g_msg 16ms：圆环实时旋转（面板关闭/重开也不会丢帧）
-    TMR_UPDATE_STATE = 17,  // g_msg 一次性：结果停留结束回落 / 旋转缓停结束后切态
+    TMR_UPDATE_ANIM  = 16,  // g_msg 16ms：手动检测时按钮内 spinner 旋转（结束后自动停表）
     TMR_UPDATE_AUTO  = 18,  // g_msg 8s：启动静默检测延迟（不占用 g_updateChecking）
     TMR_UPDATE_WATCH = 19,  // g_msg 12s：手动检测超时兜底
     TMR_STARTUP_SCAN = 20,  // g_msg 2.5s：开机自启后补一次显示器枚举（驱动/桌面就绪前首次扫描可能为空）
@@ -86,24 +84,44 @@ enum {
     TMR_AUTOHIDE     = 23,  // 面板：展示冷却期内收到失活，延后重发 WM_AUTOHIDE（避免把快速点外部丢弃）
 };
 
-#define APP_VERSION L"1.6.1"
+#define APP_VERSION L"1.6.2"
 
-// —— 检查更新圆环 ——
-// 状态切换与动画参数集中在这里：旋转角速度 × 最小时长 = 视觉上至少转出一段完整弧线，
-// 结果到达后进入二次缓出（角度连续、角速度归零），避免快速响应把旋转硬截断成“抽动”。
+// 项目 URL 单一来源（关于页按钮 / 更新跳转 / 检测端点）
+inline constexpr const wchar_t* kUrlProject  = L"https://github.com/iosvcnm/lumen";
+inline constexpr const wchar_t* kUrlReleases = L"https://github.com/iosvcnm/lumen/releases/latest";
+inline constexpr const wchar_t* kUrlApiLatest = L"https://api.github.com/repos/iosvcnm/lumen/releases/latest";
+
+// 字体：全程序统一字体族名。中文系统用微软雅黑 UI；其它语言环境由 FontFamilyOr() 回退 Segoe UI
+inline constexpr const wchar_t* kFontCJK    = L"Microsoft YaHei UI";
+inline constexpr const wchar_t* kFontLatin  = L"Segoe UI";
+const wchar_t* UiFont();         // 按当前 UI 语言返回字体族（strings.cpp）；名字避开 GDI+ 的 FontFamily 类
+
+// 极简调试日志：默认零开销；--log 启动参数开启，输出到 OutputDebugStringW（tools/dbglisten.exe 可抓）
+extern bool g_logEnabled;
+void LogDbgV(const wchar_t* tag, const wchar_t* fmt, va_list ap);
+#ifdef _DEBUG
+#define LOGDBG(tag, ...) LogDbgV(tag, __VA_ARGS__)
+#else
+// Release 下保留开关能力：调用点展开为条件可编译的普通函数调用（关闭时仅一次分支）
+inline void LogDbgDo(const wchar_t* tag, const wchar_t* fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    LogDbgV(tag, fmt, ap);
+    va_end(ap);
+}
+#define LOGDBG(tag, ...) LogDbgDo(tag, __VA_ARGS__)
+#endif
+
+// —— 检查更新状态 ——
+// 结果态改为「持久显示」：不再有旋转缓出 / 自动回落，检查完成后状态行一直保留到下次检查。
+// 只有 Checking 需要 16ms spinner；其余都是静态文字，画在内容缓存层即可。
 enum class UpdateBtnState {
-    Idle,            // 空闲：金色双弧圆环
-    Checking,        // 检测中：60fps 顺滑旋转
-    UpToDate,        // 无新版本：绿色对勾，停留 1.4s 后回 Idle
-    UpdateAvailable, // 有新版本：圆环 + 向上箭头 + 红点，持久到点击跳转
-    Failed           // 失败/超时：低饱和橙红感叹号，停留 1.5s 后回 Idle
+    Idle,            // 尚未检查 / 无结果：状态行提示「点击检查更新」
+    Checking,        // 检测中：按钮内 spinner 旋转
+    UpToDate,        // 已是最新：持久显示「✓ 已是最新版本 · 上次检查 HH:MM」
+    UpdateAvailable, // 有新版本：持久显示，按钮变「前往更新」
+    Failed           // 失败/超时：持久显示「检查更新失败，请重试」
 };
-inline constexpr float UPDATE_SPIN_DEG_PER_MS = 0.38f;  // 360° ≈ 947ms
-inline constexpr DWORD UPDATE_MIN_SPIN_MS     = 760;
-inline constexpr DWORD UPDATE_SETTLE_MS       = 240;
-inline constexpr DWORD UPDATE_OK_HOLD_MS      = 1400;
-inline constexpr DWORD UPDATE_FAIL_HOLD_MS    = 1500;
-inline constexpr DWORD UPDATE_WATCHDOG_MS     = 12000;
+inline constexpr DWORD UPDATE_WATCHDOG_MS = 12000;
 
 #define HK_UP     9001
 #define HK_DOWN   9002
@@ -257,19 +275,13 @@ extern bool g_wantSettings;
 extern int g_setFold;
 extern int g_setHeaderHover;
 extern bool g_ghHover;
-extern bool g_updateHover;              // 设置页卡片右下角圆环检测按钮悬停
+extern bool g_updateHover;              // 关于组「检查更新」按钮悬停
 extern std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
-extern std::wstring g_updatePendingVer; // 手动检测到的版本：等圆环缓停结束、卡片与红点同步切态
 extern std::atomic<bool> g_updateChecking;
-extern UpdateBtnState g_updateBtnState;       // 圆环可见状态
-extern UpdateBtnState g_updatePendingState;   // 缓停结束后要切换到的结果态（Idle = 无待切换）
-extern bool g_updateCheckManual;              // 本轮检测由手动点击触发（成功/失败需要可见反馈）
+extern UpdateBtnState g_updateBtnState;       // 检查更新可见状态（持久，不自动回落）
+extern bool g_updateCheckManual;              // 本轮检测由手动点击触发（需要可见 spinner 反馈）
 extern ULONG_PTR g_updateCheckSeq;            // 检测序号：丢弃超时/旧线程迟到的结果
-extern ULONGLONG g_updateSpinStart;           // Checking 起始 tick（GetTickCount64）
-extern ULONGLONG g_updateSpinSettleAt;        // 缓停起点（0 = 未安排）
-extern ULONGLONG g_updateSpinStopAt;          // 缓停结束 / 切态时刻
-extern float g_updateSpinAngleAtSettle;       // 缓停起点的旋转角
-extern ULONGLONG g_updateTransientUntil;      // 对勾/感叹号自动回落时刻
+extern int g_updateLastCheckAt;               // 上次检查完成时刻（unix 秒，用于「上次检查 HH:MM」）
 extern UINT g_hkUpMod, g_hkUpVk;
 extern UINT g_hkDownMod, g_hkDownVk;
 extern UINT g_hkShowMod, g_hkShowVk;
@@ -476,7 +488,6 @@ static const int BADGE_HL = 30;
     X(S_GM_HINT_SOFT, L"跳过 DDC/WMI 硬件背光，适合调光失灵的屏幕", L"Skip DDC/WMI for stubborn screens") \
     X(S_GM_HINT_HW, L"仅用显示器原生背光，HDR 开启时可能无法调暗", L"Backlight only; may not dim under HDR") \
     X(S_OCCUPFMT, L"%ls %ls：组合被占用", L"%ls %ls: combo occupied") \
-    X(S_UPDATEFMT, L"lumen 有新版本 %ls\nhttps://github.com/iosvcnm/lumen/releases/latest", L"lumen %ls is available\nhttps://github.com/iosvcnm/lumen/releases/latest") \
     X(S_HDR, L" · HDR", L" · HDR") \
     X(S_DAYBR, L"日间亮度", L"Day") \
     X(S_NIGHTBR, L"夜间亮度", L"Night") \
@@ -501,11 +512,18 @@ static const int BADGE_HL = 30;
     X(S_GHTITLE, L"支持 lumen", L"Support lumen") \
     X(S_GHDESC, L"为项目加星，让更多人发现", L"Star the project to help it grow") \
     X(S_GHSTAR, L"在 GitHub 加星", L"Star on GitHub") \
-    X(S_UPDATETITLE, L"发现新版本 v%ls", L"New version v%ls available") \
-    X(S_UPDATEDESC, L"当前 v%ls · 建议前往获取最新版", L"Current v%ls · get the latest build") \
     X(S_UPDATEBTN, L"前往更新", L"Get update") \
     X(S_UPDATEHINT, L"有新版本 v%ls", L"New version v%ls") \
     X(S_UPDATENOTICE, L"lumen 有新版本 v%ls · 点击前往获取", L"lumen v%ls is available · click to open") \
+    X(S_CHKUPDATE, L"检查更新", L"Check for updates") \
+    X(S_CHKCHECKING, L"检查中", L"Checking") \
+    X(S_CHKRETRY, L"重试", L"Retry") \
+    X(S_UPTODATE, L"已是最新版本", L"You're up to date") \
+    X(S_CHECKINGNOW, L"正在检查更新…", L"Checking for updates…") \
+    X(S_CHECKFAIL, L"检查更新失败，请重试", L"Check failed, please retry") \
+    X(S_LASTCHECK, L"上次检查 %ls", L"Last checked %ls") \
+    X(S_IDLEHINT, L"点击「检查更新」获取最新版本", L"Click \"Check for updates\" for the latest") \
+    X(S_UPDATEAVAIL, L"发现新版本 v%ls · 建议前往更新", L"New version v%ls available · get it now") \
     X(S_DISPLAYADV, L"亮度与显示", L"Display & Brightness") \
     X(S_UNBOUND, L"未绑定", L"Unbound") \
     X(S_BINDHINT, L"按 Esc 解除绑定", L"Press Esc to unbind") \
@@ -597,6 +615,11 @@ static const float SET_FOOT_H   = 40.f / UI_SCALE;              // 底部状态�
 static const float GH_CARD_H = 104.f;  // 底部 GitHub 卡片高度（含标题/说明/pill 按钮）
 static const float GH_BTN_W  = 190.f;  // pill 按钮宽度
 static const float GH_BTN_H  = 34.f;   // pill 按钮高度
+// 「关于」组 body = 版本行 + 状态行 + 间距 + GitHub 卡片；ghY 指向卡片顶
+static const float ABOUT_VER_H    = 30.f;                     // 版本行（lumen vX + 检查更新按钮）
+static const float ABOUT_STAT_H   = 16.f;                     // 状态行（已是最新 / 检查中 / 发现新版本）
+static const float ABOUT_CARD_GAP = 10.f;                     // 状态行 → GitHub 卡片
+static const float ABOUT_HEAD_H   = ABOUT_VER_H + ABOUT_STAT_H + ABOUT_CARD_GAP;
 
 // ---- 显示器下拉：面板内自绘，沿用同一套调色板与圆角
 static const float MENU_W = 328.f;
@@ -780,8 +803,8 @@ RectF SetFontMinusRect();
 RectF SetFontPlusRect();
 RectF GithubCardRect();
 RectF GithubBtnRect();
-RectF UpdateCheckHitRect();
-RectF VersionHitRect(int H);
+RectF AboutCheckBtnRect();
+void DrawAboutUpdateRow(Graphics& g);
 int SubScrollMax();
 void ScrollTo(int ny);
 void ScrollAnimTick();

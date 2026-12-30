@@ -2,6 +2,7 @@
 #include "common.h"
 
 int wmain(int argc, wchar_t** argv) {
+    EnablePMv2();
     SetProcessDPIAware();
     const wchar_t* out = (argc > 1) ? argv[1] : L"shot.bmp";
     int x = 0, y = 0;

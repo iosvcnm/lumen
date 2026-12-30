@@ -4,6 +4,10 @@ set ROOT=%~dp0
 cd /d "%ROOT%"
 rem Requires MinGW-w64 g++ and windres on PATH. Set PATH before calling this script.
 
+rem 版本一致性校验：APP_VERSION（src/lumen.h）是唯一源，lumen.rc 必须与之一致（tools/version-check.ps1）
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\version-check.ps1"
+if errorlevel 1 exit /b 1
+
 if not exist "%ROOT%tools\makeicon.exe" (
   g++ -std=c++17 -O2 -municode -o "%ROOT%tools\makeicon.exe" "%ROOT%tools\makeicon.cpp" -lgdiplus -lole32 -luuid -static-libgcc -static-libstdc++ -s
 )

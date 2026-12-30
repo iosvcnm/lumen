@@ -165,7 +165,7 @@ static const FontFamily* LogoFamily(int& style){
         const Cand cands[3] = {
             { L"Segoe UI Semibold",     FontStyleRegular },
             { L"Segoe UI",               FontStyleBold   },
-            { L"Microsoft YaHei UI",     FontStyleBold   },
+            { UiFont(),     FontStyleBold   },
         };
         for (const Cand& c : cands) {
             FontFamily* f = new FontFamily(c.name);
@@ -906,13 +906,13 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
     }
     std::wstring shown = full;
     if (shown.size() > 14) shown = shown.substr(0, 13) + L"…";
-    Font fp(L"Microsoft YaHei UI", FS(14.f), FontStyleRegular, UnitPixel);
+    Font fp(UiFont(), FS(14.f), FontStyleRegular, UnitPixel);
     g.DrawString(shown.c_str(), -1, &fp,
                  RectF(pill.X, pill.Y, pill.Width - 22, pill.Height), &sf, &tb);
 
     // 悬停显示完整名称
     if (g_hover == 0 && full.size() > 14) {
-        Font ft(L"Microsoft YaHei UI", FS(12.f), FontStyleRegular, UnitPixel);
+        Font ft(UiFont(), FS(12.f), FontStyleRegular, UnitPixel);
         RectF box;
         g.MeasureString(full.c_str(), -1, &ft, PointF(0, 0), &box);
         float tw2 = box.Width + 28, th = 30;
@@ -956,7 +956,7 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
         if (g_hdrSwitching) {
             // 切换中：内凹锁定 + 状态文案
             DrawNeuPillBody(g, chip, true, false);
-            Font fs2(L"Microsoft YaHei UI", FS(11.f), FontStyleRegular, UnitPixel);
+            Font fs2(UiFont(), FS(11.f), FontStyleRegular, UnitPixel);
             SolidBrush stb(g_neu.textMuted);
             g.DrawString(tr(S_HDR_SWITCHING), -1, &fs2, chip, &sf, &stb);
         } else {
@@ -977,7 +977,7 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
             else if (disabled) tip = tr(S_HDR_DISABLED);
         }
         if (tip) {
-            Font ft(L"Microsoft YaHei UI", FS(11.f), FontStyleRegular, UnitPixel);
+            Font ft(UiFont(), FS(11.f), FontStyleRegular, UnitPixel);
             RectF box;
             g.MeasureString(tip, -1, &ft, PointF(0, 0), &box);
             float tw2 = box.Width + 24, th = 28;
@@ -998,7 +998,7 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
     // —— 状态栏（固定单行，直观尼特型）——
     {
         SolidBrush hb(g_dark ? Color(255, 0x8A, 0x9B, 0xB0) : g_neu.textMuted);
-        Font fh(L"Microsoft YaHei UI", FS(10.f), FontStyleRegular, UnitPixel);
+        Font fh(UiFont(), FS(10.f), FontStyleRegular, UnitPixel);
         wchar_t hb2[96];
         const wchar_t* statText = nullptr;
         bool selSingle = (g_sel >= 0 && g_sel < (int)g_mons.size());
@@ -1078,7 +1078,7 @@ void DrawPanelDynamic(Graphics& g, int W, int H){
 
     if (g_fail) {
         SolidBrush rb(g_pal.danger);
-        Font fr(L"Microsoft YaHei UI", FS(9.f), FontStyleRegular, UnitPixel);
+        Font fr(UiFont(), FS(9.f), FontStyleRegular, UnitPixel);
         // HDR 下 DDC 亮度被固件锁定时，直接指向设置页的软件调光，而不是让用户去查 DDC/CI
         const wchar_t* msg = (g_hdrAny.load() && g_failDdc.load()) ? tr(S_FAILHDR) : tr(S_FAIL);
         g.DrawString(msg, -1, &fr, RectF(0, (float)H - 18, (float)W, 14), &sf, &rb);

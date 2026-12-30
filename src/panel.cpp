@@ -416,8 +416,8 @@ void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
 
     SolidBrush tb(g_pal.text);
     SolidBrush sb(g_pal.sub);
-    Font fi(L"Microsoft YaHei UI", FS(13.f), FontStyleRegular, UnitPixel);
-    Font fb(L"Microsoft YaHei UI", FS(13.f), FontStyleBold, UnitPixel);
+    Font fi(UiFont(), FS(13.f), FontStyleRegular, UnitPixel);
+    Font fb(UiFont(), FS(13.f), FontStyleBold, UnitPixel);
 
     StringFormat lf;
     lf.SetLineAlignment(StringAlignmentCenter);
@@ -478,8 +478,8 @@ void DrawMonitorMenu(Graphics& g, int /*W*/, int H){
     // —— HDR 基准行：仅当前选中屏已开启 HDR 时出现；「− [228 nit] +」步进微调 ——
     if (MenuHdrVisible()) {
         RectF hr = MenuHdrRowRect(H);
-        Font fh(L"Microsoft YaHei UI", FS(13.f), FontStyleRegular, UnitPixel);
-        Font fv(L"Microsoft YaHei UI", FS(12.f), FontStyleBold, UnitPixel);
+        Font fh(UiFont(), FS(13.f), FontStyleRegular, UnitPixel);
+        Font fv(UiFont(), FS(12.f), FontStyleBold, UnitPixel);
         g.DrawString(tr(S_HDRBASE), -1, &fh, RectF(hr.X + 18.f, hr.Y, hr.Width - 150.f, hr.Height), &lf, &sb);
 
         RectF mr = MenuHdrMinusRect(H), vr = MenuHdrValueRect(H), pr = MenuHdrPlusRect(H);
@@ -611,10 +611,10 @@ LRESULT OnPanelMouseMove(HWND hwnd, LPARAM lp){
             TouchPageCache();            // hover 高亮画在内容缓存层，需重建
             InvalidateRect(hwnd, nullptr, FALSE);
         }
-        bool uh = (g_setFold & 8) && InRect(UpdateCheckHitRect(), x, sy);
+        bool uh = (g_setFold & 8) && InRect(AboutCheckBtnRect(), x, sy);
         if (uh != g_updateHover) {
             g_updateHover = uh;
-            TouchPageCache();            // 圆环 hover 高亮同样画在内容缓存层
+            TouchPageCache();            // 按钮 hover 高亮画在内容缓存层
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
@@ -838,17 +838,15 @@ void OnSettingsPageClick(HWND hwnd, int x, int y){
     if ((g_setFold & 4) && SetMouseClick(hwnd, x, sy)) return;
     if ((g_setFold & 16) && SetAdvClick(hwnd, x, sy)) return;
     if ((g_setFold & 2) && SetHotkeyClick(hwnd, x, sy)) return;
-    // 关于组：卡片右下角圆环按钮触发手动检测（跳过冷却，带旋转反馈）
-    if ((g_setFold & 8) && InRect(UpdateCheckHitRect(), x, sy)) {
+    // 关于组：版本行右侧「检查更新」按钮触发手动检测（跳过冷却，带 spinner 反馈）；有新版本时直接前往更新
+    if ((g_setFold & 8) && InRect(AboutCheckBtnRect(), x, sy)) {
         TriggerUpdateCheck(true);
-        SetTimer(hwnd, TMR_UPDATESPIN, 16, nullptr);   // 圆环旋转动画
         InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
-    // 关于组的 GitHub 卡片按钮：有更新时打开对应 Release，否则保持原样打开项目主页
+    // 关于组的 GitHub 卡片按钮：打开项目主页（更新入口已独立为版本行按钮）
     if ((g_setFold & 8) && InRect(GithubBtnRect(), x, sy)) {
-        if (!g_remoteVer.empty()) OpenUpdatePage();
-        else ShellExecuteW(nullptr, L"open", L"https://github.com/iosvcnm/lumen", nullptr, nullptr, SW_SHOWNOACTIVATE);
+        ShellExecuteW(nullptr, L"open", kUrlProject, nullptr, nullptr, SW_SHOWNOACTIVATE);
         g_ghHover = false;
     }
 }
@@ -1051,10 +1049,6 @@ void OnPanelTimer(HWND hwnd, WPARAM wp){
         g_pendSlot = 0;
         ApplyHotkey(slot, g_pendMod, g_pendVk);
         InvalidateRect(hwnd, nullptr, FALSE);
-    }
-    if (wp == TMR_UPDATESPIN) {
-        if (!g_updateChecking.load()) { KillTimer(hwnd, TMR_UPDATESPIN); }
-        InvalidateRect(hwnd, nullptr, FALSE);   // 检测结束自动停转，圆环恢复静止
     }
 }
 

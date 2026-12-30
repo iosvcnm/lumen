@@ -28,11 +28,11 @@
   - 支持自动亮度调节与闲置静默变暗（自动避开全屏视频与活跃会议），不弹窗、不抢占焦点。
   - Built-in adaptive brightness and silent idle screen dimming that stays out of the way during fullscreen playback or active meetings.
 - **零打扰后台更新检测 / Non-Intrusive Update Check**
-  - 后台静默检查新版本（24 小时冷却周期），无更新时界面 100% 保持原样；发现新版本时仅在「关于」栏与卡片处柔和提示，点击设置页右下角版本号亦可随时手动触发检查。
-  - Silently checks for updates in the background (24h cooldown) with zero UI clutter when up to date. Click the version number in the bottom-right corner of the settings page anytime for a manual check.
+  - 后台静默检查新版本（24 小时冷却周期），无更新时界面 100% 保持原样；发现新版本时在「关于」组柔和提示。设置页「关于」组内有明确的「检查更新」按钮与持久状态行（已是最新 · 上次检查时间 / 发现新版本 → 前往更新），随时可手动触发。
+  - Silently checks for updates in the background (24h cooldown) with zero UI clutter when up to date. The "About" section has an explicit "Check for updates" button and a persistent status line (up to date · last checked / new version → get update) for manual checks anytime.
 - **极致轻量单文件 / Standalone & Lightweight**
-  - 纯原生 Win32 C++ 编写，无需安装任何运行时依赖，单个可执行文件即可随开随用，常驻托盘内存占用极低。
-  - Written in pure native Win32 C++ with zero external runtime dependencies—a single portable executable with minimal footprint.
+  - 纯原生 Win32 C++ 编写，无需安装任何运行时依赖，单个可执行文件即可随开随用，常驻托盘内存占用极低。中英文界面自动选用微软雅黑 UI / Segoe UI（未安装雅黑时自动回退）。
+  - Written in pure native Win32 C++ with zero external runtime dependencies—a single portable executable with minimal footprint. Chinese / English UI uses Microsoft YaHei UI / Segoe UI automatically (with fallback when YaHei is absent).
 
 ---
 
@@ -43,7 +43,7 @@
 3. **快捷键与隐藏交互**：
    - 鼠标滚轮悬停在旋钮或托盘图标上可直接微调亮度。
    - 在面板顶部的显示器下拉列表中，**右键任意显示器**即可「重命名」为自定义名称（按显示器独立保存，重启后仍生效；支持中文与「恢复默认」）。
-   - 点击设置页右下角版本号可跳过冷却时间立即检查更新。
+   - 设置页「关于」组内点击「检查更新」可跳过冷却时间立即检查更新。
 
 ---
 

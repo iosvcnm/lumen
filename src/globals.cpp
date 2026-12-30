@@ -1,6 +1,20 @@
 // lumen globals — 全局变量定义
 #include "lumen.h"
 
+// ---------------------------------------------------------------- 极简调试日志
+// 默认关闭（零开销）；--log 启动参数开启后走 OutputDebugStringW（配合 tools/dbglisten.exe）。
+bool g_logEnabled = false;
+void LogDbgV(const wchar_t* tag, const wchar_t* fmt, va_list ap){
+    if (!g_logEnabled) return;
+    wchar_t msg[512];
+    _vsnwprintf(msg, 511, fmt, ap);
+    msg[511] = 0;
+    wchar_t line[576];
+    _snwprintf(line, 575, L"[lumen][%ls] %ls\n", tag, msg);
+    line[575] = 0;
+    OutputDebugStringW(line);
+}
+
 // ---------------------------------------------------------------- 状态
 
 HINSTANCE g_inst = nullptr;
@@ -49,19 +63,13 @@ bool g_wantSettings = false;   // 首次建窗时直接进设置页
 int  g_setFold = 0;            // 设置页分组折叠位：bit0 通用 / bit1 快捷键 / bit2 鼠标与键盘 / bit3 关于 / bit4 亮度与显示
 int  g_setHeaderHover = -1;    // 设置页悬停的分组标题（-1 无）
 bool g_ghHover = false;        // 设置页底部 GitHub 卡片按钮悬停
-bool g_updateHover = false;    // 设置页卡片右下角圆环检测按钮悬停
+bool g_updateHover = false;    // 关于组「检查更新」按钮悬停
 std::wstring g_remoteVer;        // 检测到的远端版本（无 v 前缀），空 = 未发现更新
-std::wstring g_updatePendingVer; // 手动检测结果：缓停结束后再切卡片，避免文案先跳、圆环后停
 std::atomic<bool> g_updateChecking{false};
 UpdateBtnState g_updateBtnState = UpdateBtnState::Idle;
-UpdateBtnState g_updatePendingState = UpdateBtnState::Idle;
 bool g_updateCheckManual = false;
 ULONG_PTR g_updateCheckSeq = 0;
-ULONGLONG g_updateSpinStart = 0;
-ULONGLONG g_updateSpinSettleAt = 0;
-ULONGLONG g_updateSpinStopAt = 0;
-float g_updateSpinAngleAtSettle = 0.f;
-ULONGLONG g_updateTransientUntil = 0;
+int g_updateLastCheckAt = 0;     // 上次检查完成时刻（unix 秒）
 UINT g_hkUpMod = MOD_CONTROL, g_hkUpVk = VK_PRIOR;
 UINT g_hkDownMod = MOD_CONTROL, g_hkDownVk = VK_NEXT;
 UINT g_hkShowMod = MOD_CONTROL | MOD_ALT, g_hkShowVk = 'B';

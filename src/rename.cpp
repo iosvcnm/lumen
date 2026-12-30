@@ -94,7 +94,7 @@ static LRESULT CALLBACK RenameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (fh <= 0) fh = Px(13);
         s_font  = CreateFontW(-fh, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                              DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+                              DEFAULT_PITCH | FF_DONTCARE, UiFont());
         s_field = CreateSolidBrush(ToRef(g_pal.menuHover));
         int padX = Px(9), padY = Px(3);
         s_edit = CreateWindowExW(0, L"EDIT", s_cur.c_str(),
