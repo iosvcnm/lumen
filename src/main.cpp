@@ -4,6 +4,7 @@
 void AutoRampStop(){
     if (g_autoRamp) {
         g_autoRamp = false;
+        g_rampDimming = false;   // 方向标记随 ramp 生命周期复位，避免泄漏到下一次定时调亮 ramp
         if (g_msg) KillTimer(g_msg, TMR_AUTO_RAMP);
     }
 }
@@ -615,7 +616,18 @@ void RampPost(int pct){
 void AutoRampTick(){
     if (!g_autoRamp || g_screenOff) { AutoRampStop(); return; }   // 关闭开关不打断过渡，滑完为止；熄屏仍终止
     ++g_autoTick;
-    if (g_autoTick >= g_rampTicks) { AutoRampStop(); Post(g_autoTo); return; }
+    if (g_autoTick >= g_rampTicks) {
+        bool dimming = g_rampDimming;        // 先取方向（AutoRampStop 会复位它）
+        AutoRampStop();                      // 清 g_autoRamp/g_rampDimming
+        if (dimming) {                       // 自动降暗收尾：Last_ 只存非降暗基准，压暗值不落盘（issue #15）
+            g_rampPost = true;               // 同线程同步段内覆盖，写入后立即复位，严禁跨分支泄漏
+            Post(g_autoTo);
+            g_rampPost = false;
+        } else {
+            Post(g_autoTo);                  // 定时调亮 / 恢复收尾：目标即基准，正常落盘
+        }
+        return;
+    }
     int v = (int)lround(g_autoFrom + (g_autoTo - g_autoFrom) * (double)g_autoTick / g_rampTicks);
     if (v != g_val) RampPost(v);
 }
@@ -648,14 +660,19 @@ void ApplyAutoBrightness(){
     if (g_idleDimmed) {                       // 静止降暗中：只更新基准并重写压暗值，硬件保持暗态不闪跳
         g_dimBase = target;
         g_dimTarget = dimPctOf(g_dimBase);
+        g_rampPost = true;                    // 压暗值不落 Last_（同降暗收尾语义）；同步段内复位
         Post(g_dimTarget);
+        g_rampPost = false;
         return;
     }
     if (!g_autoEngaged) {                     // 刚打开（0→1）：从当前亮度 5 秒滑到目标，不跳变
         g_autoEngaged = true;
         if (g_autoRamp) return;
         int cur = g_val;
-        if (target != cur && abs(target - cur) >= 2) { StartAutoRamp(cur, target, AUTO_RAMP_TICKS); return; }
+        if (target != cur && abs(target - cur) >= 2) {
+            g_rampDimming = false;                // 定时调亮方向：收尾落盘目标值
+            StartAutoRamp(cur, target, AUTO_RAMP_TICKS); return;
+        }
     } else if (g_autoRamp) {
         return;                               // 过渡进行中：60s 定时器不插手，每 tick 收敛到目标
     }
@@ -783,6 +800,9 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
     }
     if (wp == TMR_WAKE_REPLAY) {             // 屏保退出/唤醒后：恢复记忆亮度
         KillTimer(g_msg, TMR_WAKE_REPLAY);
+        // 重放前的竞态防护：等待窗口内又进入了降暗（或熄屏中）→ 全量重放会覆盖压暗值/污染
+        // 熄屏快照，此时放弃本次重放（降暗/熄屏自己有完整的恢复路径）
+        if (g_idleDimmed || g_screenOff) return;
         g_dispChangeTick = 0;                // 取消 gamma 写入静默期
         WriterClearSick();         // 清除 DDC 写入冷却期
         g_gammaDead.store(false);            // 唤醒后显示链路重建，复位 LUT 失效锁存
@@ -824,8 +844,18 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
         bool changed = RefreshHdrFlags(g_mons);
         if (AutoGammaSync()) changed = true;   // HDR 开 → 接管软件调光；HDR 关 → 回退 DDC
         if (SyncSdrAnchors()) changed = true;  // 用户拖了 Windows SDR 滑条 → 采纳为新锚点，百分比回 100
-        if (changed && g_hwnd)
-            InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
+        if (changed) {
+            // 刚退出降暗（2s ramp 结束后 4s 内）遇上 HDR 状态刷新：锚点/通路重建可能吞掉
+            // 恢复写入且无重试（issue #15），挂 TMR_WAKE_REPLAY 延迟重放一次。
+            // 延迟 2500ms 必须 > 恢复 ramp 总时长（10 tick × 200ms = 2000ms）：ramp 每一步
+            // 都会把中间值写进 Last_，重放太早会和 ramp 抢写入、甚至回放出偏暗的中间值。
+            // RestoreBrightness 按注册表 Last_ 恢复——用户期间手动调节已落 Last_，天然不被覆盖。
+            if (!g_idleDimmed && g_idleExitTick &&
+                GetTickCount() - g_idleExitTick < 6000) {
+                SetTimer(g_msg, TMR_WAKE_REPLAY, 2500, nullptr);
+            }
+            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);   // HDR 开/关 → 徽章自动出现/消失
+        }
     }
     if (wp == TMR_UPDATE_ANIM) {                   // 检查中 spinner：16ms 置脏内容缓存重建；结束自动停表
         if (!g_updateChecking.load() || g_updateBtnState != UpdateBtnState::Checking) {
@@ -928,6 +958,10 @@ void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
     g_dispChangeTick = GetTickCount();   // 模式切换窗口：暂停 gamma 写入避开 GDI 挂死
     g_gammaDead.store(false);            // 模式切换：重新判定 gamma LUT 是否可用
     g_namesDone = false;
+    // 显示模式切换（含切 HDR）意味着用户正在主动操作系统显示设置：终止在途降暗/恢复 ramp，
+    // 退出降暗态——否则 RestoreBrightness 拉到基准后，未停的 ramp 下个 200ms tick 又拽回
+    // 中间值（回弹），或降暗 ramp 继续压暗到底（软硬态脱节）。与睡醒分支的 reset→replay 顺序一致。
+    IdleDimReset();
     g_mons = Scan();
     ApplyNames(g_mons);
     MatchSavedSelection();

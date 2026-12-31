@@ -955,8 +955,7 @@ bool MonUnsafeOsd(const Mon& m){
 void TurnOffSelectedScreen(){
     if (g_screenOff || g_restoring) return;
     if (g_idleDimmed) {                // 静止降暗中熄屏：先恢复基准再快照，唤醒后亮度才正确
-        g_idleDimmed = false;
-        if (g_autoRamp) AutoRampStop();
+        IdleDimReset();                // 清降暗态 + 终止在途 ramp（语义与熄屏/屏保一致）
         Post(g_dimBase);
     }
     g_offDevs.clear();
@@ -1354,11 +1353,18 @@ void Post(int pct){
     }
     if (dp.empty()) return;   // 没有任何可写目标（屏都读不到且无记忆）：不改 g_val，不落盘
     g_val = pct;
+    // 降暗期间用户手动调节：同步降暗基准（与 IdleDimTick 的"基准被改"分支同语义），
+    // 否则恢复分支的 g_dimBase 是旧值——恢复时会覆盖用户手动调的新亮度
+    if (g_idleDimmed) { g_dimBase = pct; g_dimTarget = dimPctOf(g_dimBase); }
+    // 过渡中（ramp 的中间步）：只写硬件、不落 Last_ —— 中间值不是用户意图，落盘会让
+    // 切换窗口内的 RestoreBrightness(true)（WM_DISPLAYCHANGE 等）与重启恢复读到暗值闪跳（issue #15）。
+    // 收尾由 AutoRampTick 的 Post(g_autoTo)（g_rampPost=false 路径）负责落盘。
+    bool persist = !g_rampPost;
     for (auto& j : dp)
         for (auto& m : g_mons)
             if (m.dev == j.first) {
                 m.pct = j.second;                                          // 记录实际落到的值（含偏移）
-                RegPut((L"Last_" + m.key).c_str(), j.second);              // 唤醒/重启后按实际值恢复
+                if (persist) RegPut((L"Last_" + m.key).c_str(), j.second); // 唤醒/重启后按实际值恢复
             }
     g_writer.Post(std::move(dp));   // 注意：dp 已被 move，记账必须放在这之前
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);

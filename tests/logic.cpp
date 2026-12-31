@@ -60,20 +60,20 @@ int wmain(){
         assert(TrimName(m) == m);
     }
 
-    // ---- TagNewer：APP_VERSION = "1.6.1" ----
-    static_assert(sizeof(APP_VERSION) == 6 * sizeof(wchar_t), "APP_VERSION changed? update TagNewer cases"); // "1.6.1" 5 字符 + NUL
-    assert(!TagNewer_ref(L"v1.6.1"));                // 相等
-    assert(!TagNewer_ref(L"v1.6.0"));                // 更旧
-    assert(!TagNewer_ref(L"v1.5.9"));
+    // ---- TagNewer：APP_VERSION = "1.6.2" ----
+    static_assert(sizeof(APP_VERSION) == 6 * sizeof(wchar_t), "APP_VERSION changed? update TagNewer cases"); // "1.6.2" 5 字符 + NUL
+    assert(!TagNewer_ref(L"v1.6.2"));                // 相等
+    assert(!TagNewer_ref(L"v1.6.1"));                // 更旧
+    assert(!TagNewer_ref(L"v1.6.0"));
     assert(!TagNewer_ref(L"v0.9.9"));
-    assert( TagNewer_ref(L"v1.6.2"));                // 补丁位
+    assert( TagNewer_ref(L"v1.6.3"));                // 补丁位
     assert( TagNewer_ref(L"v1.7.0"));                // 次版本
     assert( TagNewer_ref(L"v2.0.0"));                // 主版本
-    assert( TagNewer_ref(L"1.6.2"));                 // 无 v 前缀也接受
+    assert( TagNewer_ref(L"1.6.3"));                 // 无 v 前缀也接受
     assert(!TagNewer_ref(L"garbage"));               // 解析失败 = 不更新
     assert(!TagNewer_ref(L""));
     assert(!TagNewer_ref(L"v1.6"));                  // 段数不足
-    assert(!TagNewer_ref(L"v1.6.1-beta"));           // swscanf 读到 1.6.1 后停，等于当前 → 不更新
+    assert(!TagNewer_ref(L"v1.6.2-beta"));           // swscanf 读到 1.6.2 后停，等于当前 → 不更新
 
     // ---- NormNits：钳制 + 4 尼特吸附 ----
     assert(NormNits_ref(80)  == 80);                 // 下限

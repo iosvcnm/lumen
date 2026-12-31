@@ -47,12 +47,14 @@ int  g_idleDim = 1;             // 静止自动降暗开关（注册表 IdleDim�
 int  g_idleDimMin = 2;          // 触发降暗的无操作分钟数（1–60，默认 2）
 int  g_idleDimPct = 40;         // 降暗至：当前使用亮度的百分比（10–90，默认 40）
 bool g_idleDimmed = false;      // 当前处于静止降暗态
+DWORD g_idleExitTick = 0;       // 最近一次退出降暗的时刻（0 = 从未/久远）：HDR 轮询刷新后判断是否需要补一次重放
 int  g_dimBase = 0;             // 降暗前基准亮度（恢复目标）
 int  g_dimTarget = 0;           // 降暗目标亮度
 // 自动亮度打开时的缓升过渡：从当前亮度 5 秒滑到目标（200ms 一 tick，25 步），手动调节立即取消
 bool g_autoRamp = false;       // 过渡进行中（timer 7，200ms 一 tick）
 bool g_autoEngaged = false;    // 自动亮度处于生效状态（0→1 的那一次 Apply 才启动过渡）
 bool g_rampPost = false;       // RampPost 标记：区分过渡自身写入与用户手动调节
+bool g_rampDimming = false;    // 本次 ramp 是自动降暗方向（收尾不落 Last_）：Last_ 只存非降暗基准
 int  g_rampTicks = AUTO_RAMP_TICKS;   // 当前过渡的 tick 数（静止降暗恢复用 10=2s）
 int  g_autoFrom = 0, g_autoTo = 0, g_autoTick = 0;
 int  g_cfgStartH = 7, g_cfgEndH = 19;

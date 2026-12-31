@@ -84,7 +84,7 @@ enum {
     TMR_AUTOHIDE     = 23,  // 面板：展示冷却期内收到失活，延后重发 WM_AUTOHIDE（避免把快速点外部丢弃）
 };
 
-#define APP_VERSION L"1.6.2"
+#define APP_VERSION L"1.6.3"
 
 // 项目 URL 单一来源（关于页按钮 / 更新跳转 / 检测端点）
 inline constexpr const wchar_t* kUrlProject  = L"https://github.com/iosvcnm/lumen";
@@ -260,11 +260,13 @@ extern int g_idleDim;             // 静止自动降暗开关（注册表 IdleDi
 extern int g_idleDimMin;          // 触发降暗的无操作分钟数（1–60，默认 2）
 extern int g_idleDimPct;          // 降暗至：当前使用亮度的百分比（10–90，默认 40）
 extern bool g_idleDimmed;         // 当前处于静止降暗态
+extern DWORD g_idleExitTick;      // 最近一次退出降暗的时刻（GetTickCount，0 = 从未/久远）
 extern int g_dimBase;             // 降暗前基准亮度（恢复目标）
 extern int g_dimTarget;           // 降暗目标亮度
 extern bool g_autoRamp;
 extern bool g_autoEngaged;
 extern bool g_rampPost;
+extern bool g_rampDimming;    // 本次 ramp 是自动降暗方向（中间步与收尾步均不落 Last_）
 extern int g_rampTicks;
 extern int g_autoFrom, g_autoTo, g_autoTick;
 extern int g_cfgStartH, g_cfgEndH;

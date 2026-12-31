@@ -185,6 +185,12 @@ HDR 下 DDC 写入失败且模式为「HDR 自动」（`GammaDim == 2`）时，W
 
 - `OsdX/OsdY`、`PanelX/PanelY` 允许为负（副屏在主屏左侧）；`-1` 表示「未拖过」，用默认位置。记忆位置在恢复时要 clamp 进当前 `SafeWorkArea`，防拔屏/改分辨率后跑到屏幕外。
 - 调光百分比语义：**相对当前 SDR 白电平锚点的调暗比例**，不是绝对背光。升级时同一数字观感可能不同，属于已知语义变更。
+- **智能降暗的基准同步（issue #15 教训）**：`g_dimBase`（降暗前应有亮度）必须与 `g_val` 保持三处同步——
+  `IdleDimTick` 压暗态巡检的「基准被改」分支、`Post()` 用户手动分支、以及恢复分支自身。恢复分支
+  `StartAutoRamp(g_val, g_dimBase, 10)` **无条件发起**（旧行为在基准失配窗口里会整体跳过恢复，亮度死在暗态）。
+  刚退出降暗（`g_idleExitTick` 起 6s 内）遇上 HDR 状态刷新（`TMR_HDR_POLL`）→ 挂 `TMR_WAKE_REPLAY` 补一次
+  强制重放（锚点/通路重建可能吞掉恢复写入且无重试）；重放 handler 前置 `g_idleDimmed || g_screenOff`
+  防护，避免覆盖压暗值或熄屏快照。回归步骤见 `tests/idle-dim-manual.md`。
 
 ## 10. 后台更新检查
 

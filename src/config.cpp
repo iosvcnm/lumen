@@ -181,7 +181,13 @@ void NotifyHotkeyFailures(){
     g_hkFail = 0;
 }
 
-void IdleDimReset(){ g_idleDimmed = false; }   // 睡眠/熄屏/屏保：清降暗态，恢复后重新计时
+void IdleDimReset(){
+    // 三个调用点（熄屏/睡眠唤醒/屏保）语义一致：立即离开降暗态，进行中的降暗或恢复 ramp
+    // 都必须终止——否则标志已清但 ramp 继续跑：恢复 ramp 把 WM_DISPLAYCHANGE 的
+    // RestoreBrightness 回弹到中间值，降暗 ramp 则无人再发起恢复、继续压暗到底（issue #15）。
+    g_idleDimmed = false;
+    if (g_autoRamp) AutoRampStop();
+}
 
 int dimPctOf(int base){                        // 降暗目标 = 当前使用亮度(base) × g_idleDimPct%，下限 5%
     int t = base * g_idleDimPct / 100;
@@ -225,18 +231,29 @@ void IdleDimTick(){
         g_dimBase = g_val;
         g_dimTarget = target;
         g_idleDimmed = true;
+        g_rampDimming = true;                                     // 降暗方向：全程（含收尾）不落 Last_
         StartAutoRamp(g_dimBase, g_dimTarget, AUTO_RAMP_TICKS);   // 5s 平滑降暗
     } else {
         if (idle < 2000) {                                // 键鼠动了 → 恢复
             g_idleDimmed = false;
-            if (g_autoRamp || g_val == g_dimTarget)
-                StartAutoRamp(g_val, g_dimBase, 10);      // 2s 平滑回基准（顺带停掉未完的降暗过渡）
+            g_idleExitTick = GetTickCount();
+            // 无条件回基准：旧条件（g_autoRamp || g_val == g_dimTarget）会在基准于压暗期间被
+            // 定时切换/手动调节改过、而巡检尚未同步的窗口里整体跳过恢复，亮度死在暗态（issue #15）。
+            // g_dimBase 已保证与 g_val 同步（IdleDimTick 的"基准被改"分支 + Post 用户分支），
+            // 因此这里无条件启动过渡是收敛的；过渡期间用户再动 → Post 会取消 ramp 尊重手动值。
+            // 注意不能用 g_val == g_dimBase 早退：定时调亮分支只改内存基准不写硬件（Last_ 也保持
+            // 旧基准），早退会让硬件停在压暗值。from==to 时 ramp 中间步自然跳过写入，仅收尾
+            // Post(g_dimBase) 一次同值 DDC 事务，保证收敛且 Last_ 刷新为最新基准。
+            g_rampDimming = false;                        // 恢复方向：收尾落盘最新基准
+            StartAutoRamp(g_val, g_dimBase, 10);          // 2s 平滑回基准（顺带停掉未完的降暗过渡）
             return;
         }
         if (g_val != g_dimTarget) {                       // 无输入但基准被改（定时调亮等）：重新压暗
             g_dimBase = g_val;
             g_dimTarget = dimPctOf(g_dimBase);
+            g_rampPost = true;                            // 压暗值不落 Last_（同降暗收尾语义）；同步段内复位
             Post(g_dimTarget);
+            g_rampPost = false;
         }
     }
 }
