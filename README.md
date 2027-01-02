@@ -25,8 +25,8 @@
   - 支持单屏独立调节或「全部显示器」一键同步调光，无缝兼容内置屏幕、外接 DDC/CI 显示器及 HDR 显示模式（支持基准与当前亮度 nit 实时换算）。
   - Adjust individual displays or sync all monitors at once, with seamless support for laptop panels, external DDC/CI monitors, and HDR displays.
 - **智能护眼与静默自适应 / Auto-Dimming & Idle Protection**
-  - 支持自动亮度调节与闲置静默变暗（自动避开全屏视频与活跃会议），不弹窗、不抢占焦点。
-  - Built-in adaptive brightness and silent idle screen dimming that stays out of the way during fullscreen playback or active meetings.
+  - 支持自动亮度调节与闲置静默变暗（自动避开全屏视频、活跃会议与手柄游戏操作），不弹窗、不抢占焦点。
+  - Built-in adaptive brightness and silent idle screen dimming that stays out of the way during fullscreen playback, active meetings, or gamepad play.
 - **零打扰后台更新检测 / Non-Intrusive Update Check**
   - 后台静默检查新版本（24 小时冷却周期），无更新时界面 100% 保持原样；发现新版本时在「关于」组柔和提示。设置页「关于」组内有明确的「检查更新」按钮与持久状态行（已是最新 · 上次检查时间 / 发现新版本 → 前往更新），随时可手动触发。
   - Silently checks for updates in the background (24h cooldown) with zero UI clutter when up to date. The "About" section has an explicit "Check for updates" button and a persistent status line (up to date · last checked / new version → get update) for manual checks anytime.

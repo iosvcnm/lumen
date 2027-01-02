@@ -4,9 +4,14 @@
 void AutoRampStop(){
     if (g_autoRamp) {
         g_autoRamp = false;
-        g_rampDimming = false;   // 方向标记随 ramp 生命周期复位，避免泄漏到下一次定时调亮 ramp
         if (g_msg) KillTimer(g_msg, TMR_AUTO_RAMP);
     }
+}
+
+void IdleDimRestartTimer(){
+    g_idleDimmed = false;
+    g_idleActivityTick = 0;
+    g_idleResumeTick = GetTickCount();
 }
 
 HICON MakeIcon(int size){
@@ -229,7 +234,7 @@ static bool AutoGammaSync(){
         g_gammaEngaged = true;
         g_gammaDead.store(false);
         CaptureSdrAnchors();                   // 以当前 SDR 白电平为 100% 锚点
-        Post(g_val);
+        Post(g_val, BrightnessWriteKind::Replay);
         static bool told = false;              // 气泡每个进程只提示一次，避免频繁切 HDR 时打扰
         if (!told && g_msg) { told = true; PostMessageW(g_msg, WM_AUTOGAMMA, 0, 0); }
         return true;
@@ -239,7 +244,7 @@ static bool AutoGammaSync(){
         RestoreSdrWhiteAll();                  // 还原接管前的 SDR 白电平
         ResetGammaAll();
         OverlayCloseAll();
-        Post(g_val);                           // 回 DDC 背光通路
+        Post(g_val, BrightnessWriteKind::Replay); // 回 DDC 背光通路
         return true;
     }
     return false;
@@ -254,7 +259,7 @@ void DoGammaToggle(){                        // 单键循环：关 → HDR 下�
     bool active = GammaActive();
     if (active) g_gammaDead.store(false);          // 重新启用：给 gamma LUT 一次重新判定的机会
     else { RestoreSdrWhiteAll(); ResetGammaAll(); OverlayCloseAll(); }   // 待命/关闭：还原 SDR 白电平、LUT 与遮罩
-    if (active || wasActive) Post(g_val);          // 通路切换后按当前亮度重放
+    if (active || wasActive) Post(g_val, BrightnessWriteKind::Replay); // 通路切换后按当前亮度重放
 }
 
 void ToggleHdr(){
@@ -608,24 +613,16 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG, LONG, DWORD
 }
 
 void RampPost(int pct){
-    g_rampPost = true;
-    Post(pct);
-    g_rampPost = false;
+    Post(pct, BrightnessWriteKind::Ramp);
 }
 
 void AutoRampTick(){
     if (!g_autoRamp || g_screenOff) { AutoRampStop(); return; }   // 关闭开关不打断过渡，滑完为止；熄屏仍终止
     ++g_autoTick;
     if (g_autoTick >= g_rampTicks) {
-        bool dimming = g_rampDimming;        // 先取方向（AutoRampStop 会复位它）
-        AutoRampStop();                      // 清 g_autoRamp/g_rampDimming
-        if (dimming) {                       // 自动降暗收尾：Last_ 只存非降暗基准，压暗值不落盘（issue #15）
-            g_rampPost = true;               // 同线程同步段内覆盖，写入后立即复位，严禁跨分支泄漏
-            Post(g_autoTo);
-            g_rampPost = false;
-        } else {
-            Post(g_autoTo);                  // 定时调亮 / 恢复收尾：目标即基准，正常落盘
-        }
+        AutoRampStop();
+        // 恢复已退出降暗态，正常落盘；降暗/定时调亮收尾由写入来源决定是否保存。
+        Post(g_autoTo, BrightnessWriteKind::Ramp);
         return;
     }
     int v = (int)lround(g_autoFrom + (g_autoTo - g_autoFrom) * (double)g_autoTick / g_rampTicks);
@@ -660,9 +657,7 @@ void ApplyAutoBrightness(){
     if (g_idleDimmed) {                       // 静止降暗中：只更新基准并重写压暗值，硬件保持暗态不闪跳
         g_dimBase = target;
         g_dimTarget = dimPctOf(g_dimBase);
-        g_rampPost = true;                    // 压暗值不落 Last_（同降暗收尾语义）；同步段内复位
-        Post(g_dimTarget);
-        g_rampPost = false;
+        Post(g_dimTarget, BrightnessWriteKind::Ramp); // 压暗值不落 Last_（同降暗收尾语义）
         return;
     }
     if (!g_autoEngaged) {                     // 刚打开（0→1）：从当前亮度 5 秒滑到目标，不跳变
@@ -670,7 +665,6 @@ void ApplyAutoBrightness(){
         if (g_autoRamp) return;
         int cur = g_val;
         if (target != cur && abs(target - cur) >= 2) {
-            g_rampDimming = false;                // 定时调亮方向：收尾落盘目标值
             StartAutoRamp(cur, target, AUTO_RAMP_TICKS); return;
         }
     } else if (g_autoRamp) {
@@ -794,6 +788,7 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
             GetTickCount() - g_saverTick >= 1000) {
             KillTimer(g_msg, TMR_SAVER);
             g_saverTick = 0;
+            IdleDimRestartTimer();          // 屏保退出不继承屏保期间/之前的空闲时长
             SetTimer(g_msg, TMR_WAKE_REPLAY, 700, nullptr);   // 等显示稳定后强制重放
         }
         return;
@@ -848,7 +843,7 @@ void OnMsgTimer(HWND /*hwnd*/, WPARAM wp){
             // 刚退出降暗（2s ramp 结束后 4s 内）遇上 HDR 状态刷新：锚点/通路重建可能吞掉
             // 恢复写入且无重试（issue #15），挂 TMR_WAKE_REPLAY 延迟重放一次。
             // 延迟 2500ms 必须 > 恢复 ramp 总时长（10 tick × 200ms = 2000ms）：ramp 每一步
-            // 都会把中间值写进 Last_，重放太早会和 ramp 抢写入、甚至回放出偏暗的中间值。
+            // 都可能覆盖 Writer 队列中的写入，重放太早会和 ramp 抢写入。
             // RestoreBrightness 按注册表 Last_ 恢复——用户期间手动调节已落 Last_，天然不被覆盖。
             if (!g_idleDimmed && g_idleExitTick &&
                 GetTickCount() - g_idleExitTick < 6000) {
@@ -951,6 +946,7 @@ void OnMsgDisplayChange(HWND /*hwnd*/, UINT msg, WPARAM wp){
     if (msg == WM_POWERBROADCAST &&
         (wp == PBT_APMSUSPEND || wp == PBT_APMRESUMESUSPEND || wp == PBT_APMRESUMEAUTOMATIC)) {
         IdleDimReset();                // 睡眠/唤醒：清降暗态，唤醒后重新计时
+        IdleDimRestartTimer();
         // 休眠唤醒：显示器常把亮度寄存器复位，延迟强制重放一次
         KillTimer(g_msg, TMR_WAKE_REPLAY);
         SetTimer(g_msg, TMR_WAKE_REPLAY, 700, nullptr);
@@ -1264,6 +1260,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                 nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 
     WriterStart();
+    IdleDimRestartTimer();            // 新会话不继承上个进程的空闲时长（强杀后尤为重要）
     if (!GammaActive()) ResetGammaAll();   // 归一遗留状态：上个实例被强杀时可能留下调暗的 ramp
     if (GammaActive()) {
         // 预热每屏 DC：HDR 下 CreateDCW 可能长时间阻塞，放在主线程启动阶段做一次

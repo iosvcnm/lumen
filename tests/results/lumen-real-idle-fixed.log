@@ -1,0 +1,77 @@
+29612: [lumen][idle] DIM start base=55 target=11 val=55
+
+29612: [lumen][ramp] tick from=55 to=11 val=53 tick=1 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=51 tick=2 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=50 tick=3 dim=1
+
+29612: [lumen][wmi] write pct=53 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=48 tick=4 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=46 tick=5 dim=1
+
+29612: [lumen][wmi] write pct=50 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=44 tick=6 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=43 tick=7 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=41 tick=8 dim=1
+
+29612: [lumen][wmi] write pct=46 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=39 tick=9 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=37 tick=10 dim=1
+
+29612: [lumen][wmi] write pct=41 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=36 tick=11 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=34 tick=12 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=32 tick=13 dim=1
+
+29612: [lumen][wmi] write pct=37 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=30 tick=14 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=29 tick=15 dim=1
+
+29612: [lumen][wmi] write pct=32 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=27 tick=16 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=25 tick=17 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=23 tick=18 dim=1
+
+29612: [lumen][wmi] write pct=29 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=22 tick=19 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=20 tick=20 dim=1
+
+29612: [lumen][wmi] write pct=23 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=18 tick=21 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=16 tick=22 dim=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=15 tick=23 dim=1
+
+29612: [lumen][wmi] write pct=20 ok=1
+
+29612: [lumen][ramp] tick from=55 to=11 val=13 tick=24 dim=1
+
+29612: [lumen][wmi] write pct=15 ok=1
+
+29612: [lumen][wmi] write pct=11 ok=1
+
+37576: [lumen][boot] start (autostart=0, log=1)
+
+37576: [lumen][wmi] write pct=55 ok=1
+
+37576: [lumen][exit] OnMsgClose: exiting flag set, http aborted

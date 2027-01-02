@@ -194,6 +194,48 @@ int dimPctOf(int base){                        // 降暗目标 = 当前使用亮
     return t < IDLE_DIM_FLOOR ? IDLE_DIM_FLOOR : t;
 }
 
+// 手柄活跃探测（issue #15 追加）：GetLastInputInfo 只统计键鼠，XInput 手柄（Xbox / 盖世小鸡
+// 等接收器模式）不产生键鼠输入也不产生 Raw Input，纯手柄操作时会被误判为空闲而降暗。
+// 这里每秒轮询最多 4 个 XInput 手柄，把「有意义输入」（按键按下 / 摇杆超死区 / 扳机超阈值）
+// 视作活跃。动态加载 xinput DLL（不引入链接依赖），系统缺失或无任何手柄时返回 false，
+// 行为退化为纯键鼠判定。轮询仅在静止降暗开启时进行（IdleDimTick 每秒一次，开销可忽略）。
+bool XInputPadActive(){
+    typedef DWORD (WINAPI *XInputGetStateFn)(DWORD, void*);
+    static HMODULE s_xinput = nullptr;
+    static XInputGetStateFn s_getState = nullptr;
+    static bool s_tried = false;
+    if (!s_tried) {
+        s_tried = true;
+        // 优先新版；仅从系统目录加载，避免工作目录中的同名 DLL 被意外带入。
+        const wchar_t* dlls[] = { L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll" };
+        for (auto* name : dlls) {
+            s_xinput = LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (s_xinput) {
+                s_getState = (XInputGetStateFn)(void*)GetProcAddress(s_xinput, "XInputGetState");
+                if (s_getState) break;
+                FreeLibrary(s_xinput);
+                s_xinput = nullptr;
+            }
+        }
+    }
+    if (!s_getState) return false;
+
+    // XINPUT_GAMEPAD 布局（16 字节）：wButtons 后依次是左右扳机、左右摇杆（小端，有符号短整型）
+    struct PadState { DWORD packet; struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } pad; };
+    const SHORT kStickDead = 10000;   // 摇杆死区（±32768 量程）：略大于 XInput 默认死区，过滤漂移
+    const BYTE  kTriggerMin = 40;     // 扳机阈值（0–255）
+    for (DWORD i = 0; i < 4; ++i) {
+        PadState st{};
+        if (s_getState(i, &st) != 0) continue;   // ERROR_DEVICE_NOT_CONNECTED 等：跳过
+        if (st.pad.buttons != 0) return true;     // 任意按键按下
+        if (st.pad.lt > kTriggerMin || st.pad.rt > kTriggerMin) return true;
+        auto overDead = [](SHORT v){ return v > kStickDead || v < -kStickDead; };
+        if (overDead(st.pad.lx) || overDead(st.pad.ly) ||
+            overDead(st.pad.rx) || overDead(st.pad.ry)) return true;
+    }
+    return false;
+}
+
 // 全屏窗口（视频/游戏）检查：前台窗口盖满所在显示器即视为忙碌，不降暗
 static bool ForegroundFullscreen(){
     HWND fg = GetForegroundWindow();
@@ -207,16 +249,24 @@ static bool ForegroundFullscreen(){
            wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
 }
 
-// 静止自动降暗（TMR_IDLE 每秒巡检）：无键鼠操作满 g_idleDimMin 分钟降到基准的
-// g_idleDimPct（下限 5%），键鼠一动 2s 平滑回基准。基准 = g_val（手动与定时调亮的共同目标）；
+// 静止自动降暗（TMR_IDLE 每秒巡检）：无操作满 g_idleDimMin 分钟降到基准的
+// g_idleDimPct（下限 5%），一有操作 2s 平滑回基准。基准 = g_val（手动与定时调亮的共同目标）；
 // 定时调亮在压暗期间更新基准时经 ApplyAutoBrightness 的 g_idleDimmed 分支重写压暗值，
 // 硬件保持暗态不闪跳。压暗态的写入也走 Post → Writer，与 DDC 节流/单屏偏移同源。
+// 「操作」= 键鼠（GetLastInputInfo）或手柄（XInputPadActive）任一活跃，合并成单一时间戳
+// g_idleActivityTick 判定空闲——手柄活跃既能阻止降暗触发，也能像键鼠一样触发恢复。
 void IdleDimTick(){
     if (!g_idleDim || g_screenOff || !g_tray) return;
     LASTINPUTINFO li{};
     li.cbSize = sizeof(li);
     if (!GetLastInputInfo(&li)) return;
-    DWORD idle = GetTickCount() - li.dwTime;
+    DWORD now = GetTickCount();
+    // 手柄活跃并入活跃时间戳：与键鼠 dwTime 取较新者。手柄轮询每秒一次，活跃时刻精度 1s 足够。
+    DWORD lastActivity = li.dwTime;
+    if (XInputPadActive()) g_idleActivityTick = now;
+    lastActivity = LatestActivityTick(lastActivity, g_idleActivityTick);
+    lastActivity = LatestActivityTick(lastActivity, g_idleResumeTick);
+    DWORD idle = now - lastActivity;
 #ifdef LUMEN_IDLE_TEST
     const DWORD after = 20000;                        // 测试构建：无操作 20s 即降暗
 #else
@@ -228,10 +278,11 @@ void IdleDimTick(){
         if (ForegroundFullscreen()) return;
         int target = dimPctOf(g_val);
         if (target >= g_val) return;                      // 已经够暗
+        g_idleResumeTick = 0;
         g_dimBase = g_val;
         g_dimTarget = target;
+        LOGDBG(L"idle", L"DIM start base=%d target=%d val=%d", g_dimBase, g_dimTarget, g_val);
         g_idleDimmed = true;
-        g_rampDimming = true;                                     // 降暗方向：全程（含收尾）不落 Last_
         StartAutoRamp(g_dimBase, g_dimTarget, AUTO_RAMP_TICKS);   // 5s 平滑降暗
     } else {
         if (idle < 2000) {                                // 键鼠动了 → 恢复
@@ -244,16 +295,19 @@ void IdleDimTick(){
             // 注意不能用 g_val == g_dimBase 早退：定时调亮分支只改内存基准不写硬件（Last_ 也保持
             // 旧基准），早退会让硬件停在压暗值。from==to 时 ramp 中间步自然跳过写入，仅收尾
             // Post(g_dimBase) 一次同值 DDC 事务，保证收敛且 Last_ 刷新为最新基准。
-            g_rampDimming = false;                        // 恢复方向：收尾落盘最新基准
+            LOGDBG(L"idle", L"RESTORE start base=%d target=%d val=%d", g_dimBase, g_dimTarget, g_val);
             StartAutoRamp(g_val, g_dimBase, 10);          // 2s 平滑回基准（顺带停掉未完的降暗过渡）
             return;
         }
-        if (g_val != g_dimTarget) {                       // 无输入但基准被改（定时调亮等）：重新压暗
+        // 「基准被改 → 重新压暗」只在 ramp 未运行时判定。降暗/恢复 ramp 期间 g_val 每 tick
+        // 都在被 ramp 自己改成中间值，此时 g_val != g_dimTarget 是 ramp 的正常中间态，不是
+        // 「用户改了基准」——若在这里把 g_dimBase 覆盖成 ramp 中间值，降暗到底后基准就退化
+        // 成压暗值，恢复时 StartAutoRamp 变成 from==to 空转，硬件永远不动（issue #15 v1.6.3
+        // 仍复现的根因之一，与 Post() 里的污染同源）。ramp 期间基准已在启动时锁定，无需同步。
+        if (!g_autoRamp && g_val != g_dimTarget) {        // 无输入且基准真被外部改（定时调亮等）：重新压暗
             g_dimBase = g_val;
             g_dimTarget = dimPctOf(g_dimBase);
-            g_rampPost = true;                            // 压暗值不落 Last_（同降暗收尾语义）；同步段内复位
-            Post(g_dimTarget);
-            g_rampPost = false;
+            Post(g_dimTarget, BrightnessWriteKind::Ramp); // 压暗值不落 Last_（同降暗收尾语义）
         }
     }
 }

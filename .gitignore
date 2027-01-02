@@ -3,6 +3,7 @@ lumen.exe
 lumen.ico
 lumen_res.o
 tools/*.exe
+tests/*.exe
 
 # UI 回归截图
 *.bmp

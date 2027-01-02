@@ -84,7 +84,7 @@ enum {
     TMR_AUTOHIDE     = 23,  // 面板：展示冷却期内收到失活，延后重发 WM_AUTOHIDE（避免把快速点外部丢弃）
 };
 
-#define APP_VERSION L"1.6.3"
+#define APP_VERSION L"1.6.4"
 
 // 项目 URL 单一来源（关于页按钮 / 更新跳转 / 检测端点）
 inline constexpr const wchar_t* kUrlProject  = L"https://github.com/iosvcnm/lumen";
@@ -261,12 +261,12 @@ extern int g_idleDimMin;          // 触发降暗的无操作分钟数（1–60�
 extern int g_idleDimPct;          // 降暗至：当前使用亮度的百分比（10–90，默认 40）
 extern bool g_idleDimmed;         // 当前处于静止降暗态
 extern DWORD g_idleExitTick;      // 最近一次退出降暗的时刻（GetTickCount，0 = 从未/久远）
+extern DWORD g_idleActivityTick;  // 键鼠或手柄的最后活跃时刻（GetTickCount，0 = 尚未观测）
+extern DWORD g_idleResumeTick;    // 启动/唤醒后重新计算静止降暗的起点
 extern int g_dimBase;             // 降暗前基准亮度（恢复目标）
 extern int g_dimTarget;           // 降暗目标亮度
 extern bool g_autoRamp;
 extern bool g_autoEngaged;
-extern bool g_rampPost;
-extern bool g_rampDimming;    // 本次 ramp 是自动降暗方向（中间步与收尾步均不落 Last_）
 extern int g_rampTicks;
 extern int g_autoFrom, g_autoTo, g_autoTick;
 extern int g_cfgStartH, g_cfgEndH;
@@ -433,6 +433,21 @@ static const float BTN_R      = 0.0675f * PANEL_W;// 27  按钮半径
 static const float BTN_DX     = 0.145f * PANEL_W; // 58  按钮中心距
 static const int AUTO_RAMP_TICKS = 25;
 static const UINT AUTO_RAMP_TIMER_MS = 200;
+
+enum class BrightnessWriteKind { User, Ramp, Replay };
+
+inline bool SyncIdleDimBase(bool dimmed, BrightnessWriteKind kind){
+    return dimmed && kind == BrightnessWriteKind::User;
+}
+
+inline bool PersistBrightnessWrite(bool dimmed, BrightnessWriteKind kind){
+    return kind == BrightnessWriteKind::User || (kind == BrightnessWriteKind::Ramp && !dimmed);
+}
+
+inline DWORD LatestActivityTick(DWORD keyboardMouse, DWORD gamepad){
+    if (!gamepad) return keyboardMouse;
+    return (LONG)(gamepad - keyboardMouse) > 0 ? gamepad : keyboardMouse;
+}
 
 // 面板整体缩到 86%，逻辑坐标仍按 400x570 绘制
 static const float UI_SCALE = 0.86f;
@@ -669,7 +684,9 @@ void RegisterHotkeys();
 void NotifyHotkeyFailures();
 void IdleDimReset();
 void IdleDimTick();
+void IdleDimRestartTimer();
 int  dimPctOf(int base);
+bool XInputPadActive();   // 手柄（XInput）本拍是否有有意义输入：按键按下/摇杆超死区/扳机超阈值
 void QueueHotkey(int slot, UINT mod, UINT vk);
 bool HotkeyValid(UINT mod, UINT vk);
 void StopCapture();
@@ -714,7 +731,7 @@ void ApplyNames(std::vector<Mon>& mons);
 void RefreshNamesAsync();
 void RefreshNamesIfNeeded();      // 启动首扫 / 重扫描 / 显示变化后按需取一次名字（别只在开面板时取）
 void RestoreFromScreenOff();
-void Post(int pct);
+void Post(int pct, BrightnessWriteKind kind = BrightnessWriteKind::User);
 void Adjust(int delta);
 void RestoreBrightness(bool force = false);
 void CopyDiagnostics();

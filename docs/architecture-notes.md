@@ -191,6 +191,29 @@ HDR 下 DDC 写入失败且模式为「HDR 自动」（`GammaDim == 2`）时，W
   刚退出降暗（`g_idleExitTick` 起 6s 内）遇上 HDR 状态刷新（`TMR_HDR_POLL`）→ 挂 `TMR_WAKE_REPLAY` 补一次
   强制重放（锚点/通路重建可能吞掉恢复写入且无重试）；重放 handler 前置 `g_idleDimmed || g_screenOff`
   防护，避免覆盖压暗值或熄屏快照。回归步骤见 `tests/idle-dim-manual.md`。
+- **基准不能被 ramp 自身污染（issue #15 v1.6.3 仍复现的根因，2027-01-02 二次修复）**：仅做上面三处「同步」
+  不够——同步逻辑会把**降暗/恢复 ramp 自己的中间值**也当成「用户改了基准」写回 `g_dimBase`，降暗到底后基准
+  退化成压暗值，恢复时 `StartAutoRamp` 变成 `from==to` 空转，硬件永远不动。两个污染入口，必须都堵：
+  ① `Post()` 通过 `BrightnessWriteKind` 区分 `User` / `Ramp` / `Replay`，只有用户手动调节才同步基准；
+  ② `IdleDimTick` 的「基准被改 → 重新压暗」分支加 `!g_autoRamp` 守卫——ramp 运行期间
+  `g_val != g_dimTarget` 是 ramp 的正常中间态而非外部改基准，此时基准已在启动时锁定，不应重新压暗。
+  HDR/软件调光切换的通路重放使用 `Replay`，既不更新恢复基准也不写入 `Last_`；不能靠 `g_autoRamp`
+  判断一次写入是否来自用户。`SyncIdleDimBase` / `PersistBrightnessWrite` 由 `tests/logic.cpp` 覆盖。
+  验证判据（dbglisten 日志）：降暗收尾 `RAMP finish base` 必须等于降暗启动的 base（真基准），恢复
+  `RESTORE start ramp from X to Y` 的 Y 必须是真基准而非压暗值。修前实测 base 被污染成中间值（55→13），
+  修后 base 全程锁定 55、恢复 `from 11 to 55` 正常回升。
+- **手柄活跃并入空闲判定（issue #15 追加，2027-01-02）**：`GetLastInputInfo` 只统计键鼠，XInput 手柄
+  （Xbox / 盖世小鸡等接收器模式）既不产生键鼠输入也不产生 Raw Input，纯手柄操作会被误判为空闲而降暗。
+  修法：`IdleDimTick` 每秒用 `XInputPadActive()` 轮询最多 4 个 XInput 手柄，把「有意义输入」（任意按键
+  按下 / 摇杆超死区 ±10000 / 扳机超阈值 40）视作活跃，与键鼠 `dwTime` 合并成单一活跃时间戳
+  `g_idleActivityTick`（取较新者）。手柄活跃既能阻止降暗触发，也能像键鼠一样触发已降暗的恢复。
+  动态加载 `xinput9_1_0.dll`（回退 1_4 / 1_3），不引入链接依赖；DLL 缺失或无手柄时返回 false，
+  行为退化为纯键鼠判定；无手柄探测已验证，真手柄活跃与恢复仍需实机回归。
+  轮询仅在静止降暗开启时进行（每秒一次），时间戳合并使用回绕安全的差值比较。
+- **启动与唤醒必须重置空闲计时**：`IdleDimRestartTimer()` 用于进程启动、睡眠/屏保退出与手动熄屏唤醒；
+  不只清 `g_idleDimmed`，还要重置手柄时间戳及 `g_idleResumeTick`。否则强杀后启动虽然恢复 `Last_`，
+  却继承上个进程的空闲时间，立即再次降暗。写入持久化只由 `BrightnessWriteKind` 与 `g_idleDimmed`
+  决定，不再另设方向标记；WMI `ExecMethod` 返回对象存在时须检查方法 `ReturnValue`，不能只信 HRESULT。
 
 ## 10. 后台更新检查
 

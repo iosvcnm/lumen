@@ -60,20 +60,27 @@ int wmain(){
         assert(TrimName(m) == m);
     }
 
-    // ---- TagNewer：APP_VERSION = "1.6.2" ----
-    static_assert(sizeof(APP_VERSION) == 6 * sizeof(wchar_t), "APP_VERSION changed? update TagNewer cases"); // "1.6.2" 5 字符 + NUL
-    assert(!TagNewer_ref(L"v1.6.2"));                // 相等
-    assert(!TagNewer_ref(L"v1.6.1"));                // 更旧
-    assert(!TagNewer_ref(L"v1.6.0"));
-    assert(!TagNewer_ref(L"v0.9.9"));
-    assert( TagNewer_ref(L"v1.6.3"));                // 补丁位
-    assert( TagNewer_ref(L"v1.7.0"));                // 次版本
-    assert( TagNewer_ref(L"v2.0.0"));                // 主版本
-    assert( TagNewer_ref(L"1.6.3"));                 // 无 v 前缀也接受
+    // ---- TagNewer：比较用例随 APP_VERSION 生成，发版时无需手改版本断言 ----
+    int currentMajor = 0, currentMinor = 0, currentPatch = 0;
+    assert(swscanf(APP_VERSION, L"%d.%d.%d", &currentMajor, &currentMinor, &currentPatch) == 3);
+    auto VersionString = [](int major, int minor, int patch){
+        wchar_t version[32];
+        swprintf(version, 32, L"%d.%d.%d", major, minor, patch);
+        return std::wstring(version);
+    };
+    const std::wstring current = VersionString(currentMajor, currentMinor, currentPatch);
+    assert(!TagNewer_ref(current.c_str()));           // 相等
+    if (currentPatch > 0)
+        assert(!TagNewer_ref(VersionString(currentMajor, currentMinor, currentPatch - 1).c_str()));
+    if (currentMajor > 0)
+        assert(!TagNewer_ref(VersionString(currentMajor - 1, 99, 99).c_str()));
+    assert( TagNewer_ref(VersionString(currentMajor, currentMinor, currentPatch + 1).c_str()));
+    assert( TagNewer_ref(VersionString(currentMajor, currentMinor + 1, 0).c_str()));
+    assert( TagNewer_ref(VersionString(currentMajor + 1, 0, 0).c_str()));
     assert(!TagNewer_ref(L"garbage"));               // 解析失败 = 不更新
     assert(!TagNewer_ref(L""));
     assert(!TagNewer_ref(L"v1.6"));                  // 段数不足
-    assert(!TagNewer_ref(L"v1.6.2-beta"));           // swscanf 读到 1.6.2 后停，等于当前 → 不更新
+    assert(!TagNewer_ref((L"v" + current + L"-beta").c_str())); // 后缀忽略，等于当前 → 不更新
 
     // ---- NormNits：钳制 + 4 尼特吸附 ----
     assert(NormNits_ref(80)  == 80);                 // 下限
@@ -105,6 +112,49 @@ int wmain(){
     assert(ModName_ref(MOD_ALT | MOD_SHIFT) == L"Alt+Shift+");
     assert(ModName_ref(MOD_CONTROL | MOD_ALT | MOD_SHIFT) == L"Ctrl+Alt+Shift+");
     assert(ModName_ref(0) == L"");
+
+    // ---- 降暗写入分类：只有用户调节才能更新恢复基准 ----
+    assert(!SyncIdleDimBase(false, BrightnessWriteKind::User));
+    assert( SyncIdleDimBase(true, BrightnessWriteKind::User));
+    assert(!SyncIdleDimBase(true, BrightnessWriteKind::Ramp));
+    assert(!SyncIdleDimBase(true, BrightnessWriteKind::Replay));
+
+    // ---- Last_ 只保存基准，不保存降暗中间值或系统重放 ----
+    assert( PersistBrightnessWrite(false, BrightnessWriteKind::User));
+    assert( PersistBrightnessWrite(true, BrightnessWriteKind::User));
+    assert(!PersistBrightnessWrite(true, BrightnessWriteKind::Ramp));
+    assert( PersistBrightnessWrite(false, BrightnessWriteKind::Ramp));
+    assert(!PersistBrightnessWrite(true, BrightnessWriteKind::Ramp));
+    assert(!PersistBrightnessWrite(true, BrightnessWriteKind::Replay));
+    assert(!PersistBrightnessWrite(false, BrightnessWriteKind::Replay));
+
+    // ---- 活跃时间戳：跨 GetTickCount 回绕仍选较新者 ----
+    assert(LatestActivityTick(1000, 2000) == 2000);
+    assert(LatestActivityTick(2000, 1000) == 2000);
+    assert(LatestActivityTick(0xFFFFFFF0u, 20) == 20);
+    assert(LatestActivityTick(20, 0xFFFFFFF0u) == 20);
+    assert(20u - LatestActivityTick(0xFFFFFFF0u, 0) == 36u);
+
+    // ---- 启动恢复后不能立即重新降暗：上次写入路径中的状态组合 ----
+    {
+        int base = 55, value = 55, persisted = 55;
+        bool dimmed = true;
+        const int target = 11;
+        for (int tick = 1; tick <= 25; ++tick) {
+            value = base + (target - base) * tick / 25;
+            if (SyncIdleDimBase(dimmed, BrightnessWriteKind::Ramp)) base = value;
+            if (PersistBrightnessWrite(dimmed, BrightnessWriteKind::Ramp)) persisted = value;
+        }
+        assert(base == 55 && target == 11);
+        assert(value == 11 && persisted == 55);
+        dimmed = false;
+        for (int tick = 1; tick <= 10; ++tick) {
+            value = target + (base - target) * tick / 10;
+            if (PersistBrightnessWrite(dimmed, BrightnessWriteKind::Ramp)) persisted = value;
+        }
+        if (PersistBrightnessWrite(dimmed, BrightnessWriteKind::User)) persisted = value;
+        assert(value == 55 && persisted == 55);
+    }
 
     wprintf(L"ALL PASSED (%ls)\n", APP_VERSION);
     return 0;

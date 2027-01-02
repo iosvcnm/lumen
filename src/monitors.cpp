@@ -189,7 +189,21 @@ struct WmiApi {
                     in->Put(L"Brightness", 0, &a, 0);
                     VariantClear(&a);
                     IWbemClassObject* outp = nullptr;
-                    ok = SUCCEEDED(svc->ExecMethod(path.bstrVal, mname, 0, nullptr, in, &outp, nullptr));
+                    HRESULT hr = svc->ExecMethod(path.bstrVal, mname, 0, nullptr, in, &outp, nullptr);
+                    if (SUCCEEDED(hr) && outp) {
+                        // 部分驱动没有返回对象/ReturnValue；保持原来的成功语义，避免误触发慢速回退。
+                        // 有返回值时只有 0 才表示方法成功，不能把 HRESULT 成功当作亮度已写入。
+                        VARIANT ret;
+                        VariantInit(&ret);
+                        HRESULT getHr = outp->Get(L"ReturnValue", 0, &ret, nullptr, nullptr);
+                        if (SUCCEEDED(getHr)) {
+                            HRESULT changeHr = VariantChangeType(&ret, &ret, 0, VT_UI4);
+                            ok = SUCCEEDED(changeHr) && ret.ulVal == 0;
+                        } else {
+                            ok = true;
+                        }
+                        VariantClear(&ret);
+                    }
                     if (outp) outp->Release();
                     in->Release();
                 }
@@ -820,6 +834,7 @@ bool WriteOne(const std::wstring& dev, int pct, unsigned delayMs){
             if (!ok) g_wmi.nativeOk.store(false, std::memory_order_relaxed);
         }
         if (!ok) ok = WriteWmiCim(pct);
+        LOGDBG(L"wmi", L"write pct=%d ok=%d", pct, (int)ok);
         if (delayMs) Sleep(delayMs);
         return ok;
     }
@@ -1318,6 +1333,7 @@ void RestoreFromScreenOff(){
     if (!g_screenOff) return;
     g_screenOff = false;
     g_restoring = true;
+    IdleDimRestartTimer();                // 熄屏唤醒不继承熄屏期间/之前的空闲时长
     ShowOsdMode(tr(S_RESTON));
 
     std::vector<std::wstring> devs = g_offDevs;
@@ -1338,9 +1354,9 @@ void RestoreFromScreenOff(){
     }).detach();
 }
 
-void Post(int pct){
+void Post(int pct, BrightnessWriteKind kind){
     if (g_screenOff) return;   // 熄屏期间禁止写亮度：避免污染 Last_<key> 记忆（恢复走 g_writer.Post 绕过此入口）
-    if (g_autoRamp && !g_rampPost) AutoRampStop();   // 过渡期间用户手动调节：立即取消过渡，尊重手动值
+    if (g_autoRamp && kind == BrightnessWriteKind::User) AutoRampStop();   // 过渡期间用户手动调节：立即取消过渡，尊重手动值
     // 选中单屏但本次读失败又没有记忆值：不写入、也不改 g_val，避免用假基准把屏写飞（issue #14）
     if (g_sel >= 0 && g_sel < (int)g_mons.size() && !Adjustable(g_mons[g_sel])) return;
     pct = std::max(0, std::min(100, pct));
@@ -1354,12 +1370,13 @@ void Post(int pct){
     if (dp.empty()) return;   // 没有任何可写目标（屏都读不到且无记忆）：不改 g_val，不落盘
     g_val = pct;
     // 降暗期间用户手动调节：同步降暗基准（与 IdleDimTick 的"基准被改"分支同语义），
-    // 否则恢复分支的 g_dimBase 是旧值——恢复时会覆盖用户手动调的新亮度
-    if (g_idleDimmed) { g_dimBase = pct; g_dimTarget = dimPctOf(g_dimBase); }
+    // 否则恢复分支的 g_dimBase 是旧值——恢复时会覆盖用户手动调的新亮度。
+    // 仅用户调节会更新恢复基准；ramp 与 HDR/软件调光的系统通路重放不得改写用户意图。
+    if (SyncIdleDimBase(g_idleDimmed, kind)) { g_dimBase = pct; g_dimTarget = dimPctOf(g_dimBase); }
     // 过渡中（ramp 的中间步）：只写硬件、不落 Last_ —— 中间值不是用户意图，落盘会让
     // 切换窗口内的 RestoreBrightness(true)（WM_DISPLAYCHANGE 等）与重启恢复读到暗值闪跳（issue #15）。
-    // 收尾由 AutoRampTick 的 Post(g_autoTo)（g_rampPost=false 路径）负责落盘。
-    bool persist = !g_rampPost;
+    // 收尾由 AutoRampTick 的 Post(g_autoTo, User)（恢复已退出降暗态）负责落盘。
+    bool persist = PersistBrightnessWrite(g_idleDimmed, kind);
     for (auto& j : dp)
         for (auto& m : g_mons)
             if (m.dev == j.first) {
